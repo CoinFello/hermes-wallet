@@ -1,7 +1,8 @@
 """hermes-coinfello — CoinFello wallet + Fello DeFi agent tools for Hermes Agent.
 
 Signs in with Hermes's own OAuth (`hermes auth add coinfello:coinfello`; the
-plugin never holds a token) and exposes the automation wallet to the agent: fast reads
+plugin never holds a token) and exposes the CoinFello Wallet via Privy (and any phone
+wallets connected with WalletConnect) to the agent: fast reads
 (balances, positions, prices, yields, quotes) and Fello, CoinFello's DeFi
 agent, which stages on-chain actions for the human to approve.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 try:
     from . import coinfello_cards as _cards
+    from . import coinfello_wc as _wc
     from . import coinfello_models as _models
     from . import coinfello_tools as _t
     from . import coinfello_trades as _trades
@@ -22,6 +24,7 @@ except ImportError:  # pragma: no cover
     # Imported without a parent package (e.g. pytest walking the repo root).
     # Hermes itself always loads this file as the ``coinfello`` package.
     _cards = None
+    _wc = None
     _models = None
     _t = None
     _trades = None
@@ -40,6 +43,9 @@ def register(ctx) -> None:
     # coinfello_show_card asks which client the turn runs in (desktop draws
     # the card in the pane; other surfaces get its text).
     _cards.bind_host(ctx)
+    # WalletConnect reads its (non-secret) project id from plugin settings.
+    getter = getattr(ctx, "get_config", None)
+    _wc.configure(getter if callable(getter) else None)
     for name, schema, handler in _t.TOOLS:
         ctx.register_tool(
             name=name,

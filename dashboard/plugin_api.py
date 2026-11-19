@@ -26,6 +26,7 @@ if str(_PLUGIN_DIR) not in sys.path:
 from fastapi import APIRouter  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
+import coinfello_accounts as accounts  # noqa: E402
 import coinfello_cards as cards  # noqa: E402
 import coinfello_core as core  # noqa: E402
 import coinfello_earn as earn  # noqa: E402
@@ -45,7 +46,7 @@ def _safe(action: Callable[[], Any]) -> Any:
             "needs_trading_access": True,
             "error": "This session is read-only. Enable trading to send or swap.",
         }
-    except (core.MCPError, ValueError, RuntimeError) as exc:
+    except (core.MCPError, ValueError, RuntimeError, accounts.wc.WalletError) as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # plugin contract: never raise out
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -77,19 +78,22 @@ def disconnect():
     return _safe(lambda: core.disconnect(wait=False))
 
 
+# Reads use the active wallet; ``account`` (an address from /accounts) reads another.
+
+
 @router.get("/wallet")
-def wallet():
-    return _safe(core.wallet)
+def wallet(account: Optional[str] = None):
+    return _safe(lambda: core.wallet(account))
 
 
 @router.get("/portfolio")
-def portfolio():
-    return _safe(core.portfolio)
+def portfolio(account: Optional[str] = None):
+    return _safe(lambda: core.portfolio(account))
 
 
 @router.get("/activity")
-def activity(before: Optional[str] = None):
-    return _safe(lambda: core.activity(before))
+def activity(before: Optional[str] = None, account: Optional[str] = None):
+    return _safe(lambda: core.activity(before, account))
 
 
 class SendBody(BaseModel):
@@ -97,6 +101,7 @@ class SendBody(BaseModel):
     token: str
     amount: str
     recipient: str
+    account: Optional[str] = None
 
 
 class IntentBody(BaseModel):
@@ -105,12 +110,125 @@ class IntentBody(BaseModel):
 
 @router.post("/send/prepare")
 def send_prepare(body: SendBody):
-    return _safe(lambda: core.prepare_send(body.chain_id, body.token, body.amount, body.recipient))
+    return _safe(lambda: core.prepare_send(body.chain_id, body.token, body.amount, body.recipient,
+                                           account=body.account))
+
+
+class SwapBody(BaseModel):
+    """The pane's own swap form, for wallets CoinFello's swap view cannot
+    sign for (phone wallets)."""
+
+    from_chain_id: int
+    from_token: str
+    to_token: str
+    amount: str
+    to_chain_id: Optional[int] = None
+    slippage: Optional[float] = None
+    account: Optional[str] = None
+
+
+@router.post("/swap/prepare")
+def swap_prepare(body: SwapBody):
+    def run():
+        if not core.supports("prepare_swap"):
+            raise RuntimeError("Swapping from a phone wallet needs a CoinFello server update.")
+        payload: Dict[str, Any] = {
+            "from_chain_id": body.from_chain_id, "from_token": body.from_token.strip(),
+            "to_token": body.to_token.strip(), "amount": core.normalize_amount(body.amount),
+        }
+        if body.to_chain_id:
+            payload["to_chain_id"] = body.to_chain_id
+        if body.slippage is not None:
+            payload["slippage"] = body.slippage
+        payload = accounts.with_account("prepare_swap", payload, body.account)
+        return core.prepared_intent(core.trading_call("prepare_swap", payload), payload.get("account"))
+
+    return _safe(run)
 
 
 @router.post("/intent/execute")
 def intent_execute(body: IntentBody):
-    return _safe(lambda: core.execute_intent(body.intent_id))
+    def run():
+        if accounts.external_intent(body.intent_id) is not None:
+            # A phone wallet: the phone confirms each transaction; poll the job.
+            return {"ok": True, "external": True, "job": accounts.start_external(body.intent_id, wait=False)}
+        return core.execute_intent(body.intent_id)
+
+    return _safe(run)
+
+
+@router.get("/phone/job/{job_id}")
+def phone_job(job_id: str):
+    return _safe(lambda: accounts.exec_status(job_id))
+
+
+@router.post("/phone/job/{job_id}/cancel")
+def phone_job_cancel(job_id: str):
+    return _safe(lambda: accounts.cancel_exec(job_id))
+
+
+# -- accounts, modes and phone wallets (coinfello_accounts) ---------------------
+# Mode changes, disconnecting and removing a wallet exist only here, for the
+# pane: no agent tool reaches them.
+
+
+class AddressBody(BaseModel):
+    address: str
+
+
+class ModeBody(BaseModel):
+    account: str
+    mode: Literal["manual", "automation"]
+
+
+@router.get("/accounts")
+def accounts_list(refresh: Optional[bool] = None):
+    return _safe(lambda: accounts.accounts_model(refresh=bool(refresh)))
+
+
+@router.post("/accounts/active")
+def accounts_active(body: AddressBody):
+    return _safe(lambda: accounts.set_active(body.address))
+
+
+@router.post("/accounts/mode")
+def accounts_mode(body: ModeBody):
+    return _safe(lambda: accounts.change_mode(body.account, body.mode))
+
+
+@router.post("/accounts/mode/poll")
+def accounts_mode_poll():
+    return _safe(accounts.poll_mode_change)
+
+
+@router.post("/accounts/mode/cancel")
+def accounts_mode_cancel():
+    return _safe(accounts.cancel_mode_change)
+
+
+@router.post("/accounts/disconnect")
+def accounts_disconnect(body: AddressBody):
+    return _safe(lambda: accounts.disconnect_phone(body.address))
+
+
+@router.post("/accounts/unlink")
+def accounts_unlink(body: AddressBody):
+    return _safe(lambda: accounts.unlink(body.address))
+
+
+@router.post("/walletconnect/connect")
+def walletconnect_connect():
+    return _safe(lambda: accounts.start_connect(surface="desktop"))
+
+
+@router.get("/walletconnect/connect/{job_id}")
+def walletconnect_status(job_id: str):
+    return _safe(lambda: accounts.connect_status(job_id))
+
+
+@router.post("/walletconnect/connect/{job_id}/cancel")
+def walletconnect_cancel(job_id: str):
+    return _safe(lambda: accounts.cancel_connect(job_id))
 
 
 class EmbedTokenBody(BaseModel):

@@ -7,8 +7,16 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "CoinFello" }]
 # Installed by Hermes's plugin admission (`hermes plugins enable coinfello`),
-# never by hand. segno renders the pane's funding QR code; pure Python.
-dependencies = ["segno>=1.6,<2"]
+# never by hand. segno renders the pane's funding and WalletConnect QR codes
+# (pure Python). pydantic, cryptography and websockets are the runtime deps of
+# the vendored WalletConnect client (coinfello_wc/_vendor, ApeWorX
+# walletconnect-py, Apache-2.0; see its NOTICE).
+dependencies = [
+    "segno>=1.6,<2",
+    "pydantic>=2.6,<3",
+    "cryptography>=42,<47",
+    "websockets>=13,<16",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

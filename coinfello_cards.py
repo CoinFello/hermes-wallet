@@ -722,7 +722,7 @@ def describe_summary(summary: dict) -> str:
     if summary.get("kind") in ("send", "swap", "bridge", "turn"):
         return trades.describe(summary)
     kind = str(summary.get("kind") or "action").replace("_", " ")
-    return f"Run this {kind} from your automations wallet, exactly as prepared."
+    return f"Run this {kind} from your CoinFello Wallet via Privy, exactly as prepared."
 
 
 def _automation(record: dict, trigger_id: str) -> dict | None:

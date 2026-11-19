@@ -94,7 +94,7 @@ def test_execute_is_escalated_with_the_server_summary(server):
     directive = trades.approval_directive("coinfello_execute", {"intent_id": INTENT})
     assert directive["action"] == "approve"
     assert "113.25 POL on Polygon via layerswap" in directive["message"]
-    assert directive["message"].startswith("CoinFello, ON-CHAIN from your automation wallet")
+    assert directive["message"].startswith("CoinFello, ON-CHAIN from your CoinFello Wallet via Privy")
     assert directive["rule_key"] == f"coinfello_execute:{INTENT}"
 
 

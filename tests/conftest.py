@@ -367,6 +367,134 @@ ACTIVITY_PAGE_2 = {
 }
 
 
+# -- accounts, modes and WalletConnect (the accounts contract) ------------------
+# Behind mock_state["accounts"] (default off = today's production server).
+
+PRIVY = "0x2222222222222222222222222222222222222222"
+PHONE = "0xAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAbAb"
+PHONE_INTENT = "77777777-7777-4777-8777-777777777777"
+LINK_STATEMENT = ("Link this wallet to your CoinFello account so Hermes Wallet can show it and "
+                  "prepare transactions for you to approve. Signing does not move funds or give "
+                  "spending permission.")
+ACCOUNT_TOOLS = ("list_accounts", "start_wallet_link", "complete_wallet_link", "unlink_wallet",
+                 "set_wallet_mode", "get_mode_change", "record_external_execution")
+#: Tools that take the optional `account` on the new server.
+ACCOUNT_PARAM_TOOLS = ("get_balances", "get_positions", "get_open_orders", "get_lp_positions",
+                       "get_activity", "get_quote", "prepare_send", "prepare_swap")
+PHONE_BALANCES = {"tokens": [{"chainId": 8453, "symbol": "USDC", "balance": "42", "valueUsd": 42.0}],
+                  "totalValueUsd": 42.0}
+
+
+def privy_account(mode="manual", default=True):
+    return {"address": PRIVY, "kind": "coinfello_privy", "label": "CoinFello Wallet via Privy",
+            "mode": mode, "modes_supported": ["manual", "automation"], "mode_is_default": default,
+            "linked_at": None}
+
+
+def phone_account(address=PHONE, label="MetaMask"):
+    return {"address": address, "kind": "walletconnect", "label": label, "mode": "manual",
+            "modes_supported": ["manual"], "mode_is_default": True, "linked_at": "2026-11-18T12:00:00Z"}
+
+
+def phone_transactions(kind):
+    swap = {"chain_id": 8453, "to": "0x" + "5a" * 20, "data": "0x5ae401dc", "value": "0x0",
+            "gas": "0x30d40", "purpose": "swap"}
+    if kind == "send":
+        return [{"chain_id": 8453, "to": "0x" + "83" * 20, "data": "0xa9059cbb", "value": "0x0",
+                 "gas": None, "purpose": "send"}]
+    return [{"chain_id": 8453, "to": "0x" + "83" * 20, "data": "0x095ea7b3", "value": "0x0",
+             "gas": None, "purpose": "approve"}, swap]
+
+
+def _accounts_tool(handler, message_id, name, arguments):
+    """The accounts contract's tools; True when it answered."""
+    state = handler.state
+    reply = lambda payload, error=False: handler._json(  # noqa: E731
+        200, _rpc_response(message_id, _tool_result(payload, error=error)))
+    if name == "list_accounts":
+        reply({"accounts": [dict(a) for a in state["accounts_list"]], "default_account": PRIVY})
+    elif name == "start_wallet_link":
+        address = str(arguments.get("address") or "")
+        if address.lower() == PRIVY.lower():
+            reply("That is already your CoinFello wallet.", error=True)
+            return True
+        challenge = f"chal-{len(state['link_challenges']) + 1}"
+        message = (f"app.coinfello.com wants you to sign in with your Ethereum account:\n{address}\n\n"
+                   f"{LINK_STATEMENT}\n\nURI: https://app.coinfello.com\nVersion: 1\nChain ID: 1\n"
+                   f"Nonce: n{challenge}\nIssued At: 2026-11-18T12:00:00Z")
+        state["link_challenges"][challenge] = {"address": address, "message": message,
+                                               "wallet_name": arguments.get("wallet_name")}
+        reply({"challenge_id": challenge, "message": message, "expires_at": "2099-01-01T00:00:00Z"})
+    elif name == "complete_wallet_link":
+        challenge = state["link_challenges"].pop(arguments.get("challenge_id"), None)
+        signature = str(arguments.get("signature") or "")
+        if challenge is None or not signature.startswith("0x"):
+            reply("That link request expired or the signature did not match. Try again.", error=True)
+            return True
+        state["link_signatures"].append((challenge["address"], signature))
+        account = phone_account(challenge["address"], challenge.get("wallet_name") or "Mobile wallet")
+        state["accounts_list"] = [a for a in state["accounts_list"]
+                                  if a["address"].lower() != account["address"].lower()] + [account]
+        reply({"account": account})
+    elif name == "unlink_wallet":
+        state["accounts_list"] = [a for a in state["accounts_list"]
+                                  if a["address"].lower() != str(arguments.get("address")).lower()]
+        reply({"unlinked": True})
+    elif name == "set_wallet_mode":
+        account = next((a for a in state["accounts_list"]
+                        if a["address"].lower() == str(arguments.get("account")).lower()), None)
+        mode = arguments.get("mode")
+        if account is None or mode not in account["modes_supported"]:
+            reply("Phone wallets sign every transaction on the phone, so they only support Manual Mode.",
+                  error=True)
+        elif account["mode"] == mode or mode == "manual":
+            account.update(mode=mode, mode_is_default=False)
+            reply({"status": "applied", "account": dict(account)})
+        else:
+            change = f"mode-{len(state['mode_changes']) + 1}"
+            state["mode_changes"][change] = {"account": account["address"], "mode": mode, "status": "pending"}
+            reply({"status": "approval_required", "change_id": change,
+                   "approval_url": f"https://app.coinfello.com/authorize/mode?change={change}",
+                   "expires_at": "2099-01-01T00:10:00Z"})
+    elif name == "get_mode_change":
+        change = state["mode_changes"].get(arguments.get("change_id"))
+        if change is None:
+            reply({"status": "expired"})
+            return True
+        out = {"status": change["status"]}
+        if change["status"] == "approved":
+            account = next(a for a in state["accounts_list"] if a["address"] == change["account"])
+            account.update(mode=change["mode"], mode_is_default=False)
+            out["account"] = dict(account)
+        reply(out)
+    elif name == "record_external_execution":
+        intent = arguments.get("intent_id")
+        if intent in state["recorded"] or state["record_refuses"]:
+            reply("This confirmation expired or was already used.", error=True)
+            return True
+        state["recorded"][intent] = list(arguments.get("tx_hashes") or [])
+        reply({"status": "recorded", "intent_id": intent, "tx_hashes": state["recorded"][intent]})
+    else:
+        return False
+    return True
+
+
+def _phone_prepare(name, arguments):
+    """prepare_send / prepare_swap for a phone wallet: the server builds the
+    transactions, the phone signs them."""
+    kind = "send" if name == "prepare_send" else "swap"
+    base = PREPARED_SEND if kind == "send" else {
+        "intentId": PHONE_INTENT, "expiresInSeconds": 120,
+        "summary": {"kind": "swap", "fromChainId": 8453, "fromChainName": "Base",
+                    "from": {"symbol": "USDC", "amount": "10"},
+                    "to": {"symbol": "ETH", "amount": "0.0031", "minimumAmount": "0.003"}}}
+    return {**base, "intentId": PHONE_INTENT, "signing": "external", "account": arguments["account"],
+            "transactions": phone_transactions(kind),
+            "description": ("Send 25.5 USDC on Base to 0x1111111111111111111111111111111111111111."
+                            if kind == "send" else "Swap 10 USDC for at least 0.003 ETH on Base."),
+            "expires_at": "2099-01-01T00:02:00Z"}
+
+
 def _access_for(authorization, state):
     override = state.get("access_override", {}).get(authorization)
     if override is not None:
@@ -526,6 +654,17 @@ class MockMCPHandler(BaseHTTPRequestHandler):
                 tools.append({"name": "get_activity", "inputSchema": {"type": "object", "properties": {
                     "before": {"type": "string"}, "chain_ids": {"type": "array"},
                     "fills_since_hours": {"type": "integer"}}}})
+            if self.state["accounts"]:
+                names = {tool["name"] for tool in tools}
+                for name in ACCOUNT_PARAM_TOOLS:
+                    if name not in names and name in ("get_positions", "get_open_orders", "get_lp_positions", "get_quote"):
+                        tools.append({"name": name, "inputSchema": {"type": "object"}})
+                for tool in tools:
+                    if tool["name"] in ACCOUNT_PARAM_TOOLS:
+                        schema = dict(tool.get("inputSchema") or {"type": "object"})
+                        schema["properties"] = {**(schema.get("properties") or {}), "account": {"type": "string"}}
+                        tool["inputSchema"] = schema
+                tools += [{"name": name, "inputSchema": {"type": "object"}} for name in ACCOUNT_TOOLS]
             self._json(200, _rpc_response(message.get("id"), {"tools": tools}))
             return
 
@@ -575,6 +714,20 @@ class MockMCPHandler(BaseHTTPRequestHandler):
 
     def _handle_tool(self, message_id, name, arguments):
         state = self.state
+        if state["accounts"] and _accounts_tool(self, message_id, name, arguments):
+            return
+        if state["accounts"] and arguments.get("account") and name in ACCOUNT_PARAM_TOOLS:
+            known = [a for a in state["accounts_list"] if a["address"].lower() == str(arguments["account"]).lower()]
+            if not known:
+                self._json(200, _rpc_response(message_id, _tool_result(
+                    "That address is not one of your CoinFello accounts. Connect it first.", error=True)))
+                return
+            if known[0]["kind"] == "walletconnect" and name in ("prepare_send", "prepare_swap"):
+                self._json(200, _rpc_response(message_id, _tool_result(_phone_prepare(name, arguments))))
+                return
+            if name == "get_balances" and known[0]["kind"] == "walletconnect":
+                self._json(200, _rpc_response(message_id, _tool_result(json.dumps(PHONE_BALANCES))))
+                return
         card = _card_tool(name, arguments, state) if state["cards"] else None
         if card is not None:
             self._json(200, _rpc_response(message_id, card))
@@ -860,6 +1013,15 @@ def mock_mcp(monkeypatch):
         "resource_mime": CARD_MIME,
         "resource_uri_override": "",
         "activity": False,
+        # The accounts contract (list_accounts, WalletConnect links, modes,
+        # record_external_execution, `account` on reads/trades). Off = today's server.
+        "accounts": False,
+        "accounts_list": [privy_account()],
+        "link_challenges": {},
+        "link_signatures": [],
+        "mode_changes": {},
+        "recorded": {},
+        "record_refuses": False,
     }
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

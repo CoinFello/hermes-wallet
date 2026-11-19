@@ -524,28 +524,47 @@ def status(*, live: bool = True) -> dict:
     return summary
 
 
-def wallet() -> dict:
-    """The automation wallet's funding details: address + scannable QR.
+def _accounts():
+    """coinfello_accounts, imported late (it imports this module)."""
+    try:
+        from . import coinfello_accounts as accounts
+    except ImportError:  # pragma: no cover
+        import coinfello_accounts as accounts  # type: ignore[no-redef]
+    return accounts
 
-    The address is the one the session is bound to — the same automations
-    wallet the CoinFello web app's "Add funds" flow sends to, and the one
-    ``get_balances`` reads.
+
+def wallet(account: str | None = None) -> dict:
+    """The active (or given) wallet's funding details: address + scannable QR.
+
+    For the CoinFello wallet, the address the session is bound to: the one
+    the CoinFello web app's "Add funds" flow sends to and ``get_balances``
+    reads. For a phone wallet, that wallet's own address.
     """
     state = load_state()
     address = (state.get("wallet_address") or "").strip()
     if not signed_in(state) or not address:
         raise NotSignedIn("sign in to see the wallet address")
+    label, kind = "CoinFello Wallet via Privy", "coinfello_privy"
+    if account or state.get("active_account"):
+        chosen = _accounts().resolve(account)
+        address, label, kind = chosen["address"], chosen.get("label") or label, chosen.get("kind") or kind
+        if kind == "coinfello_privy":
+            label = "CoinFello Wallet via Privy"
     return {
         "ok": True,
         "address": address,
+        "label": label,
+        "kind": kind,
         "qr_svg": qr_svg_data_uri(address),
         "portfolio_url": app_url("/portfolio"),
     }
 
 
-def portfolio() -> dict:
-    """Balances grouped by network, shaped like the CoinFello Portfolio view."""
-    balances = call("get_balances", {})
+def portfolio(account: str | None = None) -> dict:
+    """Balances grouped by network, shaped like the CoinFello Portfolio view,
+    for the active (or given) account."""
+    payload = _accounts().with_account("get_balances", {}, account)
+    balances = call("get_balances", payload)
     if not isinstance(balances, dict):
         raise RuntimeError(f"unexpected get_balances reply: {_text(balances)}")
     model = shape_portfolio(balances)
@@ -558,9 +577,26 @@ def portfolio() -> dict:
     model["can_trade"] = access["can_trade"]
     model["can_send"] = access["can_trade"] and supports("prepare_send") and supports("execute_intent")
     model["can_swap"] = access["can_trade"] and supports("create_embed_token")
+    model["swap_mode"] = "embed"
+    if "account" in payload:
+        # A phone wallet: the server prepares, the phone signs. Swaps use the
+        # pane's own form (CoinFello's swap view signs with the CoinFello
+        # wallet, so it cannot serve a phone).
+        accounts = _accounts()
+        phone = accounts.is_phone(accounts.resolve(payload["account"]))
+        external = phone and accounts.can_trade_from_phone()
+        model["account"] = payload["account"]
+        model["account_kind"] = "walletconnect" if phone else "coinfello_privy"
+        model["can_send"] = bool(access["can_trade"] and (external or not phone)
+                                 and accepts_param("prepare_send", "account") and model["can_send"])
+        model["can_swap"] = bool(access["can_trade"] and supports("prepare_swap")
+                                 and accepts_param("prepare_swap", "account") and (external or not phone))
+        model["swap_mode"] = "phone" if phone else "prepare"
+        if phone and not external:
+            model["trade_unavailable_reason"] = "Trading from a phone wallet needs a CoinFello server update."
     # Earn is offered on read-only sessions too: browsing yields needs no
     # trading access, and the server decides whether to mint (see embed_token).
-    model["earn_supported"] = embeds_earn()
+    model["earn_supported"] = embeds_earn() and "account" not in payload
     model["earn_url"] = app_url("/earn")
     model["can_view_portfolio"] = supports_portfolio_embed()
     model["can_view_strategies"] = supports_strategies_embed()
@@ -596,8 +632,8 @@ def normalize_amount(value: Any) -> str:
     return f"{whole}.{fraction}" if fraction else whole
 
 
-def activity(before: str | None = None) -> dict:
-    """One page of the wallet's history for the pane's Activity tab.
+def activity(before: str | None = None, account: str | None = None) -> dict:
+    """One page of the active (or given) wallet's history for the pane's Activity tab.
 
     The first page (no ``before``) also carries the Hyperliquid fills, which
     the server reads by time window rather than by cursor; older pages are
@@ -613,6 +649,7 @@ def activity(before: str | None = None) -> dict:
     payload: dict = {}
     if before:
         payload["before"] = before
+    payload = _accounts().with_account("get_activity", payload, account)
     raw = call("get_activity", payload, timeout=45.0)
     if not isinstance(raw, dict):
         raise RuntimeError(f"unexpected get_activity reply: {_text(raw)}")
@@ -631,11 +668,12 @@ def activity(before: str | None = None) -> dict:
 # The pane calls these directly. Agent tools reach them only through
 # coinfello_trades, behind Hermes' human-approval gate.
 
-def prepare_send(chain_id: Any, token: str, amount: str, recipient: str) -> dict:
+def prepare_send(chain_id: Any, token: str, amount: str, recipient: str, account: str | None = None) -> dict:
     """Validate and price a send; returns a summary + single-use intent id.
 
     Executes nothing: the pane shows the summary, and only the human's
-    confirmation calls ``execute_intent``.
+    confirmation calls ``execute_intent`` (or, for a phone wallet, sends the
+    server-built transactions to the phone).
     """
     if not supports("prepare_send"):
         raise RuntimeError("Sending from Hermes needs a CoinFello server update.")
@@ -647,18 +685,44 @@ def prepare_send(chain_id: Any, token: str, amount: str, recipient: str) -> dict
     recipient = str(recipient or "").strip()
     if not recipient:
         raise ValueError("recipient is required")
-    result = trading_call(
+    payload = _accounts().with_account(
         "prepare_send",
         {"chain_id": chain, "token": str(token), "amount": amount, "recipient": recipient},
+        account,
     )
-    if not isinstance(result, dict) or not result.get("intentId"):
+    result = trading_call("prepare_send", payload)
+    return prepared_intent(result, payload.get("account"))
+
+
+def prepared_intent(result: Any, account: str | None) -> dict:
+    """The plugin's view of a prepare_send / prepare_swap reply. A phone
+    wallet's intent (``signing: external``) also keeps its transactions for
+    the phone and says how many the human will confirm there."""
+    intent_id = result.get("intentId") or result.get("intent_id") if isinstance(result, dict) else None
+    if not intent_id:
         raise RuntimeError(_text(result))
-    return {
+    out = {
         "ok": True,
-        "intent_id": result["intentId"],
-        "expires_in_seconds": result.get("expiresInSeconds"),
+        "intent_id": intent_id,
+        "expires_in_seconds": result.get("expiresInSeconds") or result.get("expires_in_seconds"),
         "summary": result.get("summary") or {},
+        "signing": result.get("signing") or "server",
     }
+    if result.get("description"):
+        out["server_description"] = str(result["description"])
+    if result.get("signing") == "external":
+        accounts = _accounts()
+        entry = accounts.remember_external(intent_id, result, account=accounts.resolve(result.get("account") or account))
+        out.update(
+            account=entry["account"],
+            wallet_name=entry["wallet_name"],
+            transaction_count=len(entry["transactions"]),
+            transactions=[{k: tx[k] for k in ("chain_id", "purpose")} for tx in entry["transactions"]],
+            phone_note=accounts.phone_count_text(entry),
+        )
+        if not out["expires_in_seconds"]:
+            out["expires_in_seconds"] = 120
+    return out
 
 
 def execute_intent(intent_id: str) -> dict:

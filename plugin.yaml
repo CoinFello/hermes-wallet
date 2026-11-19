@@ -7,9 +7,10 @@ homepage: https://github.com/CoinFello/hermes-wallet
 description: >
   Hermes Wallet by CoinFello. All of DeFi, one conversation: swap, bridge,
   lend, LP, trade perps, farm yield and run strategies on a schedule from your
-  own CoinFello wallet. Fello, CoinFello's DeFi agent, plans and stages each
-  step, and nothing runs until you approve CoinFello's summary of it in
-  Hermes, inside a daily spending limit CoinFello enforces. Sign in once with
+  own CoinFello wallet, or trade from a phone wallet you connect. Fello,
+  CoinFello's DeFi agent, plans and stages each step, and nothing runs until
+  you approve CoinFello's summary of it in Hermes, inside a daily spending
+  limit CoinFello enforces. Sign in once with
   `hermes auth add coinfello:coinfello`; Hermes stores the sign-in and the
   plugin never sees a token. The desktop wallet pane covers portfolio,
   activity, swap, send, earn, strategies and settings.
@@ -35,6 +36,8 @@ provides_tools:
   - coinfello_yields
   - coinfello_prices
   - coinfello_show_card
+  - coinfello_accounts
+  - coinfello_connect_wallet
 provides_hooks:
   - pre_tool_call
   - pre_llm_call
@@ -56,3 +59,9 @@ optional_env:
     description: "CoinFello's public OAuth client id for this plugin (not a secret): coinfello-hermes"
     prompt: "CoinFello OAuth client id (enter coinfello-hermes)"
     password: false
+# Non-secret settings (plugins.entries.coinfello.settings.<key>).
+config_schema:
+  walletconnect_project_id:
+    type: str
+    default: "3cbaa98606d97aff8c01dc5c9c772923"
+    description: "WalletConnect (Reown) project id used to connect phone wallets. Defaults to CoinFello's public id."
