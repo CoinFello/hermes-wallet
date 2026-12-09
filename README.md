@@ -462,7 +462,7 @@ other network access.
 
 ```bash
 uv run --no-project --with pytest --with fastapi --with httpx --with 'segno>=1.6,<2' \
-  --with 'cryptography>=42,<47' --with 'websockets>=13,<16' pytest tests/
+  --with 'cryptography>=42,<52' --with 'websockets>=13,<17' pytest tests/
 node --test tests/card_bridge.test.mjs   # the pane's card bridge (pytest runs it too when node is installed)
 node --test tests/amount.test.mjs        # the pane's amount normalizer (likewise)
 node --test tests/embed_host.test.mjs    # the pane's swap/Earn/portfolio embed host (likewise)
