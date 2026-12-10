@@ -72,3 +72,35 @@ def test_state_never_holds_a_token(live):
     core.status()
     stored = {k: v for k, v in core.load_state().items() if k != "test_grant"}
     assert "tok-abc123" not in str(stored)
+
+
+def test_a_rejected_sign_in_is_reported_not_waited_for(live, monkeypatch):
+    """Hermes holds a grant, but the server answers 401: the pane must say the
+    sign-in was rejected (with the server's reason), not keep waiting."""
+    core.save_state({"test_grant": "tok-abc123", "signed_in": True})
+
+    def rejected(url, payload, headers, timeout):
+        return 401, {}, b'{"error":"invalid_token","error_description":"Invalid token"}'
+
+    real = core.CoinFelloMCP
+
+    def client(url, **kwargs):
+        kwargs["transport"] = rejected
+        return real(url, **kwargs)
+
+    monkeypatch.setattr(core, "CoinFelloMCP", client)
+    status = core.status()
+    assert status["connected"] is False
+    assert status["sign_in_rejected"] == "Invalid token"
+    assert "rejected the sign-in" in status["user_message"]
+    assert "Invalid token" in status["user_message"]
+    assert "hermes auth add coinfello:coinfello" in status["user_message"]
+    with pytest.raises(core.NotSignedIn) as excinfo:
+        core.call("get_balances", {})
+    assert excinfo.value.rejected == "Invalid token"
+
+
+def test_no_grant_is_still_plain_not_signed_in(live):
+    status = core.status()
+    assert status["connected"] is False
+    assert "sign_in_rejected" not in status

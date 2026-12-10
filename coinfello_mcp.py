@@ -69,6 +69,31 @@ class SignInRequired(MCPError):
     """Hermes holds no usable CoinFello sign-in for this profile."""
 
 
+class SignInRejected(SignInRequired):
+    """Hermes holds a sign-in, but CoinFello answered 401 to it.
+
+    Not the same as "not signed in yet": the person already signed in, so the
+    pane must not keep waiting for a sign-in that already happened. ``reason``
+    is the server's own ``error_description`` (or ``error``), when it gave one.
+    """
+
+    def __init__(self, message: str, reason: str = ""):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _rejection_reason(body: bytes) -> str:
+    """The server's OAuth error text from a 401 body, or ""."""
+    try:
+        data = json.loads(body or b"{}")
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    reason = data.get("error_description") or data.get("error") or ""
+    return str(reason)[:200]
+
+
 class SessionExpired(MCPError):
     """The server dropped our MCP session (HTTP 404); caller may re-init."""
 
@@ -258,7 +283,12 @@ class CoinFelloMCP:
                 # Hermes refreshes before expiry, so a 401 means the grant
                 # was revoked (sign-out, a lost automation permission) or
                 # ran past CoinFello's 180-day cap.
-                raise SignInRequired("CoinFello no longer accepts this sign-in")
+                reason = _rejection_reason(body)
+                raise SignInRejected(
+                    "CoinFello rejected this sign-in"
+                    + (f" ({reason})" if reason else ""),
+                    reason,
+                )
             return status, headers, body
         raise MCPError(f"too many redirects from {self.url}")
 

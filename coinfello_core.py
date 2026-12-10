@@ -22,7 +22,8 @@ from urllib.parse import urlsplit
 
 try:  # package import inside Hermes; plain import in tests / standalone use
     from .coinfello_mcp import (  # noqa: F401 (re-exported)
-        CoinFelloMCP, MCPError, SignInRequired, ToolError, anonymous_transport, result_text)
+        CoinFelloMCP, MCPError, SignInRejected, SignInRequired, ToolError, anonymous_transport,
+        result_text)
     from .coinfello_activity import shape_activity, venue_jobs
     from . import coinfello_venues
     from .coinfello_portfolio import qr_svg_data_uri, shape_portfolio
@@ -31,7 +32,8 @@ try:  # package import inside Hermes; plain import in tests / standalone use
         CLIENT_ID, CLIENT_ID_ENV, SIGN_IN_COMMAND, SIGN_OUT_COMMAND)
 except ImportError:  # pragma: no cover
     from coinfello_mcp import (  # type: ignore[no-redef]
-        CoinFelloMCP, MCPError, SignInRequired, ToolError, anonymous_transport, result_text)
+        CoinFelloMCP, MCPError, SignInRejected, SignInRequired, ToolError, anonymous_transport,
+        result_text)
     from coinfello_activity import shape_activity, venue_jobs  # type: ignore[no-redef]
     import coinfello_venues  # type: ignore[no-redef]
     from coinfello_portfolio import qr_svg_data_uri, shape_portfolio  # type: ignore[no-redef]
@@ -46,7 +48,15 @@ _capabilities: dict[str, Any] = {"url": None, "tools": frozenset(), "at": 0.0}
 
 
 class NotSignedIn(Exception):
-    """Raised when an action needs a CoinFello sign-in and Hermes holds none."""
+    """Raised when an action needs a CoinFello sign-in and Hermes holds none.
+
+    ``rejected`` is the server's reason when Hermes DOES hold a sign-in and
+    CoinFello answered 401 to it; empty when there is simply no sign-in.
+    """
+
+    def __init__(self, message: str, rejected: str = ""):
+        super().__init__(message)
+        self.rejected = rejected
 
 
 class NeedsTradingAccess(Exception):
@@ -277,6 +287,18 @@ def sign_in_message() -> str:
     )
 
 
+def rejected_sign_in_message(reason: str = "") -> str:
+    """Hermes holds a sign-in, but CoinFello refused it (HTTP 401)."""
+    why = f" CoinFello said: {reason}." if reason else ""
+    return (
+        "Hermes is signed in to CoinFello, but CoinFello rejected the sign-in."
+        f"{why} Sign in again with:\n"
+        f"  {SIGN_IN_COMMAND}\n"
+        "If it is rejected again right after a fresh sign-in, the problem is on "
+        "CoinFello's side, not this computer."
+    )
+
+
 def maybe_renew(state: dict | None = None) -> dict:
     """Hermes refreshes the OAuth grant itself; kept for callers of the old API."""
     return state if state is not None else load_state()
@@ -286,6 +308,10 @@ def _signed_in_call(action, timeout: float):
     client = _client(timeout=timeout)
     try:
         result = action(client)
+    except SignInRejected as exc:
+        if signed_in():
+            save_state({"signed_in": False})
+        raise NotSignedIn(rejected_sign_in_message(exc.reason), exc.reason or "rejected") from exc
     except SignInRequired as exc:
         if signed_in():
             save_state({"signed_in": False})
@@ -491,9 +517,13 @@ def status(*, live: bool = True) -> dict:
         return summary
     try:
         who = call("whoami", {}, timeout=15.0)
-    except NotSignedIn:
+    except NotSignedIn as exc:
         summary["connected"] = False
-        summary["user_message"] = sign_in_message()
+        if exc.rejected:
+            summary["sign_in_rejected"] = exc.rejected
+            summary["user_message"] = str(exc)
+        else:
+            summary["user_message"] = sign_in_message()
         return summary
     except (MCPError, ToolError) as exc:
         summary["error"] = str(exc)

@@ -1878,10 +1878,21 @@ function HermesSignIn({ ctx, status, refresh }) {
         children: `If Hermes says ${envName} is missing, run this first:`,
       }),
       commandRow(envLine, 'Copy client id command'),
+      status.sign_in_rejected
+        ? jsx('div', {
+            className: cn('text-xs', down),
+            children:
+              status.sign_in_rejected === 'rejected'
+                ? 'Hermes is signed in, but CoinFello rejected the sign-in. Run the command above again. If a fresh sign-in is rejected too, the problem is on CoinFello\'s side.'
+                : `Hermes is signed in, but CoinFello rejected the sign-in (${status.sign_in_rejected}). Run the command above again. If a fresh sign-in is rejected too, the problem is on CoinFello's side.`,
+          })
+        : null,
       jsxs('div', {
         className: row,
         children: [
-          jsx('span', { className: cn('animate-pulse text-xs', muted), children: 'Waiting for sign-in…' }),
+          status.sign_in_rejected
+            ? jsx('span', { className: cn('text-xs', muted), children: 'Sign-in rejected' })
+            : jsx('span', { className: cn('animate-pulse text-xs', muted), children: 'Waiting for sign-in…' }),
           jsx(Button, { size: 'sm', variant: 'ghost', onClick: refresh, children: 'Check now' }),
         ],
       }),

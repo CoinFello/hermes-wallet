@@ -125,6 +125,29 @@ def test_a_401_means_the_sign_in_is_gone(mock_mcp):
         client.initialize()
 
 
+def test_a_401_carries_the_server_reason(mock_mcp):
+    """A sign-in Hermes holds but CoinFello refuses is a rejection, not "not
+    signed in yet", and keeps the server's own reason."""
+
+    def rejected(url, payload, headers, timeout):
+        return 401, {}, b'{"error":"invalid_token","error_description":"Invalid token"}'
+
+    client = CoinFelloMCP("https://app.coinfello.com/api/mcp", transport=rejected)
+    with pytest.raises(coinfello_mcp.SignInRejected) as excinfo:
+        client.initialize()
+    assert excinfo.value.reason == "Invalid token"
+    assert "Invalid token" in str(excinfo.value)
+
+
+def test_a_401_without_a_body_is_still_a_rejection():
+    client = CoinFelloMCP(
+        "https://app.coinfello.com/api/mcp", transport=lambda *a: (401, {}, b"<html>")
+    )
+    with pytest.raises(coinfello_mcp.SignInRejected) as excinfo:
+        client.initialize()
+    assert excinfo.value.reason == ""
+
+
 def test_requests_carry_no_credential_of_their_own():
     """Hermes attaches the bearer; the plugin's own headers never hold one."""
     seen = {}
