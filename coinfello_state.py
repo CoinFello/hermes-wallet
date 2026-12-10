@@ -29,6 +29,9 @@ OAUTH_ID = "coinfello"
 CLIENT_ID_ENV = "COINFELLO_OAUTH_CLIENT_ID"
 #: CoinFello's public client id for this plugin; not a secret (PKCE protects the code).
 CLIENT_ID = "coinfello-hermes"
+#: Sets the client id through Hermes's own .env writer: it runs in any shell,
+#: and a rerun replaces the line instead of appending a second one.
+CLIENT_ID_COMMAND = f"hermes config set {CLIENT_ID_ENV} {CLIENT_ID}"
 SIGN_IN_COMMAND = f"hermes auth add {PLUGIN_NAME}:{OAUTH_ID}"
 SIGN_OUT_COMMAND = f"hermes auth logout {PLUGIN_NAME}:{OAUTH_ID}"
 

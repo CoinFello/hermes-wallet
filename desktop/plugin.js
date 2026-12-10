@@ -1766,7 +1766,7 @@ function closeEmbedTabs() {
 function HermesSignIn({ ctx, status, refresh }) {
   const command = status.sign_in_command || 'hermes auth add coinfello:coinfello'
   const envName = status.client_id_env || 'COINFELLO_OAUTH_CLIENT_ID'
-  const envLine = `echo '${envName}=${status.client_id || 'coinfello-hermes'}' >> "$(hermes config env-path)"`
+  const envLine = `hermes config set ${envName} ${status.client_id || 'coinfello-hermes'}`
 
   useEffect(() => {
     const timer = setInterval(() => refresh(), 5000)

@@ -28,7 +28,7 @@ try:  # package import inside Hermes; plain import in tests / standalone use
     from .coinfello_portfolio import qr_svg_data_uri, shape_portfolio
     from .coinfello_state import (
         clear_state, forget_account_hint, load_state, mcp_url, save_state, signed_in,
-        CLIENT_ID, CLIENT_ID_ENV, SIGN_IN_COMMAND, SIGN_OUT_COMMAND)
+        CLIENT_ID, CLIENT_ID_COMMAND, CLIENT_ID_ENV, SIGN_IN_COMMAND, SIGN_OUT_COMMAND)
 except ImportError:  # pragma: no cover
     from coinfello_mcp import (  # type: ignore[no-redef]
         CoinFelloMCP, MCPError, SignInRequired, ToolError, anonymous_transport, result_text)
@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover
     from coinfello_portfolio import qr_svg_data_uri, shape_portfolio  # type: ignore[no-redef]
     from coinfello_state import (  # type: ignore[no-redef]
         clear_state, forget_account_hint, load_state, mcp_url, save_state, signed_in,
-        CLIENT_ID, CLIENT_ID_ENV, SIGN_IN_COMMAND, SIGN_OUT_COMMAND)
+        CLIENT_ID, CLIENT_ID_COMMAND, CLIENT_ID_ENV, SIGN_IN_COMMAND, SIGN_OUT_COMMAND)
 
 #: How long a server capability probe (tools/list) is trusted.
 CAPABILITY_TTL_SECONDS = 10 * 60
@@ -273,7 +273,7 @@ def sign_in_message() -> str:
         "It opens CoinFello in your browser: sign in, choose what your agent may "
         "do (read only, or a daily trading limit), and approve. Hermes keeps the "
         f"sign-in from then on. If it says {CLIENT_ID_ENV} is missing, first run:\n"
-        f"  echo '{CLIENT_ID_ENV}={CLIENT_ID}' >> \"$(hermes config env-path)\""
+        f"  {CLIENT_ID_COMMAND}"
     )
 
 
