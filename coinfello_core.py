@@ -272,7 +272,7 @@ def sign_in_message() -> str:
         f"  {SIGN_IN_COMMAND}\n"
         "It opens CoinFello in your browser: sign in, choose what your agent may "
         "do (read only, or a daily trading limit), and approve. Hermes keeps the "
-        f"sign-in from then on. If it says {CLIENT_ID_ENV} is missing, first run:\n"
+        f"sign-in from then on. If it says {CLIENT_ID_ENV} is not set, first run:\n"
         f"  {CLIENT_ID_COMMAND}"
     )
 

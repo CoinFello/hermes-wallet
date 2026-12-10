@@ -368,6 +368,8 @@ window but the host's own frame are ignored; heights are clamped to
 ## Security notes
 
 - The plugin stores no credential and reads none: no `.env`, no `auth.json`.
+  `install.sh` sets one non-secret line, `COINFELLO_OAUTH_CLIENT_ID`, through
+  `hermes config set`; it never reads `.env`.
   Hermes holds the CoinFello OAuth grant and attaches it to the plugin's
   requests, only for `app.coinfello.com`. The grant can move funds within the
   daily limit you chose; revoke it with `coinfello_disconnect`, or in the
