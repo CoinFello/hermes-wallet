@@ -1,11 +1,14 @@
-"""MCP App cards: CoinFello's ``show_*_card`` tools, drawn in the desktop pane.
+"""MCP App cards: CoinFello's ``show_*_card`` tools, drawn on Hermes desktop.
 
 The model calls ``coinfello_show_card``. The plugin calls the server's
-``show_<card>_card`` with the stored session (never a token from the model),
-keeps the raw CallToolResult as a card record, and on Hermes desktop tells
-the pane (``plugin.coinfello.card.shown``), which mounts the card's HTML in a
-sandboxed frame and relays the MCP Apps bridge. Every other surface
-(Telegram, CLI, ...) gets the card's full text instead.
+``show_<card>_card`` with the stored session (never a token from the model)
+and keeps the raw CallToolResult as a card record. On Hermes desktop it posts
+the card into the chat (``ctx.post_card``, a ``coinfello-card`` directive the
+desktop half draws); when Hermes cannot post it, it tells the pane instead
+(``plugin.coinfello.card.shown``). Either way the desktop half mounts the
+card's HTML in a sandboxed frame and relays the MCP Apps bridge, and the
+result tells the model where the card went. Every other surface (Telegram,
+CLI, ...) gets the card's full text instead.
 
 What a card may do is decided here and again in the pane (``desktop/plugin.js``
 keeps the same tables): its own refresh tool, a few named reads and
@@ -53,6 +56,11 @@ CONFIRM_TTL_SECONDS = 120
 CALLS_PER_MINUTE = 30
 #: Records kept on disk; the oldest go first.
 MAX_CARDS = 50
+#: The transcript directive the desktop half claims; its only attribute is
+#: the card record's id.
+INLINE_DIRECTIVE = "coinfello-card"
+#: Hermes refuses a posted card whose text is longer.
+POST_TEXT_MAX = 2000
 
 
 class Card(NamedTuple):
@@ -142,14 +150,36 @@ _HEAD_RE = re.compile(r"^\s*(?:<!doctype[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[
 _HTML_TAG_RE = re.compile(r"<html\b[^>]*>", re.I)
 _THEME_ATTR_RE = re.compile(r"\sdata-theme\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 
-PANE_NOTE = (
-    "The card is on screen in the CoinFello pane beside this chat (Hermes "
-    "desktop), not inline in the chat. It shows every row, so do not repeat "
-    "them as a list or table: write a short framing of what the figures mean "
-    "and what this result leaves out, using only figures in `text`. A Confirm "
-    "on the card asks the human in the pane and runs there; do not also call "
+CHAT_NOTE = (
+    "The card is posted in this chat and appears right after your reply "
+    "(Hermes desktop). It shows every row, so do not repeat them as a list or "
+    "table: write a short framing of what the figures mean and what this "
+    "result leaves out, using only figures in `text`. A Confirm on the card "
+    "asks the human first and runs there; do not also call "
     "coinfello_execute for it."
 )
+PANE_NOTE = (
+    "No card could be posted in this chat ({reason}), so a live copy went to "
+    "the CoinFello pane, which may be closed. `text` is the whole answer: "
+    "include its items. A Confirm on the pane's copy asks the human first and "
+    "runs there; do not also call coinfello_execute for it."
+)
+UNCERTAIN_NOTE = (
+    "Hermes could not confirm the card reached this chat; it may still appear "
+    "after your reply. `text` is the whole answer: include its items. A "
+    "Confirm on the card asks the human first and runs there; do not also "
+    "call coinfello_execute for it."
+)
+#: Why a card went to the pane, in the words PANE_NOTE gives the model.
+#: Any other code reads "Hermes refused it: <code>".
+PANE_REASONS = {
+    "unavailable": "this Hermes cannot post cards in chat; 0.23.5 or newer can",
+    "consent_required": (
+        "card posting is not allowed for CoinFello yet; "
+        "`hermes plugins enable coinfello` asks for it"
+    ),
+    "rate_limited": "too many cards in a minute",
+}
 NO_CARD_NOTE = (
     "No card can be shown on this surface ({surface}): `text` is the whole "
     "answer, so include its items."
@@ -166,15 +196,19 @@ _calls: dict[str, list[float]] = {}
 _confirms: dict[str, dict] = {}
 _html: dict[tuple, tuple[float, dict]] = {}
 _surface_reader: Callable[[], str] | None = None
+_poster: Callable[..., Any] | None = None
 
 
 # -- host wiring ----------------------------------------------------------------
 
 def bind_host(ctx: Any) -> None:
-    """Keep the plugin context's ``session_surface`` (Hermes >= 0.22.3)."""
-    global _surface_reader
+    """Keep the plugin context's ``session_surface`` (Hermes >= 0.22.3) and
+    ``post_card`` (Hermes >= 0.23.5, experimental there)."""
+    global _surface_reader, _poster
     reader = getattr(ctx, "session_surface", None)
     _surface_reader = reader if callable(reader) else None
+    poster = getattr(ctx, "post_card", None)
+    _poster = poster if callable(poster) else None
 
 
 def session_surface() -> str:
@@ -345,7 +379,10 @@ def get_card(card_id: str) -> dict:
 
 
 def list_cards() -> list[dict]:
-    """Live cards, newest first, without their payloads."""
+    """The pane's live cards, newest first, without their payloads. A card
+    posted in the chat is drawn there only: a second live copy in the pane
+    would offer a second Confirm and go stale. Records written before cards
+    could be posted have no placement and are the pane's."""
     _prune()
     with _lock:
         records = sorted(_cards.values(), key=lambda r: r.get("created_at") or 0, reverse=True)
@@ -357,8 +394,10 @@ def list_cards() -> list[dict]:
             "uri": record.get("uri"),
             "created_at": record.get("created_at"),
             "session_id": record.get("session_id") or "",
+            "placement": record.get("placement") or "pane",
         }
         for record in records
+        if record.get("placement") != "chat"
     ]
 
 
@@ -424,7 +463,8 @@ def _own_card_intent(record: dict, result: dict) -> None:
 
 def _fallback_text(result: dict) -> str:
     """The card's text without the server's first-line "Model note", which
-    assumes the card is drawn at the tool call (here it is in the pane)."""
+    assumes the card is drawn at the tool call (in Hermes it lands after the
+    reply, or in the pane)."""
     lines = core.result_text(result).split("\n")
     if lines and lines[0].startswith("Model note:"):
         lines = lines[1:]
@@ -433,6 +473,78 @@ def _fallback_text(result: dict) -> str:
 
 def card_names() -> list[str]:
     return list(CARDS)
+
+
+def _post_text(title: str, text: str) -> str:
+    """What the chat shows where the card is not drawn (TUI, CLI, or the
+    desktop half off): the title, a blank line and the card's text, cut at a
+    line break to fit Hermes's limit."""
+    heading = f"CoinFello {title}".strip()
+    body = (text or "").strip()
+    full = f"{heading}\n\n{body}" if body else heading
+    if len(full) <= POST_TEXT_MAX:
+        return full
+    room = full[: POST_TEXT_MAX - 1]
+    cut = room.rfind("\n")
+    if cut <= len(heading) + 1:  # one long line: no row to keep whole
+        cut = len(room)
+    return room[:cut].rstrip() + "…"
+
+
+def _post_inline(record: dict, text: str) -> dict:
+    """Post ``record`` into this turn's chat with Hermes's ``post_card``.
+
+    Plain data back: Hermes's own answer, ``unavailable`` on a Hermes without
+    the API, and ``unsupported`` when the call raises (``plugins.isolation:
+    host``) or answers something unreadable.
+
+    It must run on the tool handler's own thread: Hermes finds the chat from
+    the session bound to the calling context, which a thread started here
+    would not carry, so the post would be refused as ``no_conversation``.
+    """
+    if _poster is None:
+        return {"ok": False, "error": "unavailable"}
+    card = {
+        "id": record["id"],
+        "text": _post_text(str(record.get("title") or ""), text),
+        "directive": {"name": INLINE_DIRECTIVE, "attrs": {"id": record["id"]}},
+    }
+    try:
+        answer = _poster(card)
+    except Exception:
+        return {"ok": False, "error": "unsupported"}
+    return answer if isinstance(answer, dict) else {"ok": False, "error": "unsupported"}
+
+
+def _placement(answer: dict) -> dict:
+    """Where the card is, from ``post_card``'s answer.
+
+    Accepted (queued, or the duplicate receipt of a retry) is in the chat. An
+    uncertain answer may still land after the reply, so it gets no pane copy
+    either. Anything else, an unknown code included, goes to the pane."""
+    status = answer.get("status")
+    if answer.get("ok") is True:
+        if status in ("queued", "duplicate"):
+            return {"placement": "chat", "posted": status}
+        return {"placement": "chat", "posted": "uncertain"}
+    if answer.get("certain") is False:
+        return {"placement": "chat", "posted": "uncertain"}
+    code = answer.get("error")
+    if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        code = "unknown"
+    return {"placement": "pane", "pane_reason": code}
+
+
+def _pane_note(code: str) -> str:
+    return PANE_NOTE.format(reason=PANE_REASONS.get(code) or f"Hermes refused it: {code}")
+
+
+def _note(where: dict) -> str:
+    if where["placement"] == "pane":
+        return _pane_note(where["pane_reason"])
+    if where["posted"] == "uncertain":
+        return UNCERTAIN_NOTE
+    return CHAT_NOTE
 
 
 def _has_deposit_rows(shown: dict) -> bool:
@@ -464,13 +576,15 @@ def _earn_on_desktop(arguments: Any, *, session_id: str) -> dict | None:
         return None
     shown = show_card("yield", yield_args, session_id=session_id, surface="desktop")
     fallback = earn.EARN_DEPOSIT_ROWS_NOTE if _has_deposit_rows(shown) else earn.EARN_FALLBACK_NOTE
-    shown["note"] = PANE_NOTE + " " + fallback.format(url=core.app_url("/earn"))
+    where = earn.WHERE_CHAT if shown["placement"] == "chat" else earn.WHERE_PANE
+    shown["note"] = shown["note"] + " " + fallback.format(where=where, url=core.app_url("/earn"))
     shown["earn_view"] = False
     return shown
 
 
 def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface: str | None = None) -> dict:
-    """Call ``show_<card>_card``; on desktop, store it for the pane.
+    """Call ``show_<card>_card``; on desktop, store it and post it into the
+    chat, or hand it to the pane when Hermes cannot post it.
 
     ``earn_deposit`` on desktop opens the pane's Earn view instead, when the
     server has it (see ``_earn_on_desktop``)."""
@@ -511,10 +625,13 @@ def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface
         return {
             "ok": True,
             "card": name,
-            "shown": False,
+            "placement": "none",
             "text": text,
             "note": NO_CARD_NOTE.format(surface=surface or "unknown"),
         }
+    # Saved before the post: the chat's row fetches this record. Marked as a
+    # chat card until Hermes answers (up to 30 s), so the pane does not list
+    # it in the meantime.
     record = save_card({
         "id": secrets.token_hex(16),
         "card": name,
@@ -526,18 +643,23 @@ def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface
         "session_id": str(session_id or ""),
         "intents": {},
         "created_at": time.time(),
+        "placement": "chat",
     })
     _own_card_intent(record, result)
     save_card(record)
     _prune()
-    _announce(record["id"])
+    where = _placement(_post_inline(record, text))
+    record["placement"] = where["placement"]
+    save_card(record)
+    if where["placement"] == "pane":
+        _announce(record["id"])
     return {
         "ok": True,
         "card": name,
         "card_id": record["id"],
-        "shown": "coinfello_pane",
+        **where,
         "text": text,
-        "note": PANE_NOTE,
+        "note": _note(where),
     }
 
 

@@ -44,22 +44,26 @@ _MAX_OPPORTUNITY = 200
 _MAX_TOKEN = 32
 
 EARN_NOTE = (
-    "CoinFello's Earn view is open in the CoinFello pane beside this chat "
-    "(Hermes desktop): the human browses yields with filters, opens one and "
-    "deposits there, confirming in the view itself. Tell them it is open{what}. "
-    "Do not prepare or execute a deposit yourself for this, and do not list "
-    "yields unless they ask."
+    "Hermes asked the CoinFello pane beside this chat (Hermes desktop) to open "
+    "CoinFello's Earn view{what}. The pane may be closed, so the human may "
+    "have to open the pane to see it. There they browse yields "
+    "with filters, open one and deposit, confirming in the view itself. Tell "
+    "them where to find it. Do not prepare or execute a deposit yourself for "
+    "this, and do not list yields unless they ask."
 )
+#: Where the yield card that stands in for the Earn view went ({where}).
+WHERE_CHAT = "in this chat, after your reply"
+WHERE_PANE = "in the CoinFello pane"
 EARN_FALLBACK_NOTE = (
     "This CoinFello server has no Earn view for Hermes yet, so the read-only "
-    "yield card is in the pane instead. Deposits cannot be made from Hermes "
-    "on this server: point the human to {url} to deposit."
+    "yield card is shown instead, {where}. Deposits cannot be made from "
+    "Hermes on this server: point the human to {url} to deposit."
 )
 EARN_DEPOSIT_ROWS_NOTE = (
     "This CoinFello server has no Earn view for Hermes yet, so the yield card "
-    "is in the pane instead. Its Deposit button on a row opens the deposit "
+    "is shown instead, {where}. Its Deposit button on a row opens the deposit "
     "for that yield on the same card, which still asks the human to confirm "
-    "in the pane. A row without one (a liquidity pool, or a listing CoinFello "
+    "on the card. A row without one (a liquidity pool, or a listing CoinFello "
     "cannot deposit into) deposits at {url}."
 )
 
@@ -246,7 +250,9 @@ def consume_request(request_id: str) -> dict:
 
 def open_from_model(arguments: Any, *, session_id: str = "") -> dict:
     """``coinfello_show_card(card="earn_deposit")`` on desktop, on a server
-    with the Earn embed: open the pane's Earn view. Calls no CoinFello tool."""
+    with the Earn embed: ask the pane to open its Earn view. Calls no
+    CoinFello tool. Reported as a request (``opened: False``): the pane opens
+    it only while mounted, and nothing here can see whether it is."""
     if not core.signed_in(core.load_state()):
         raise core.NotSignedIn("Sign in first (coinfello_connect); the Earn view needs a session.")
     chosen = preselect(arguments)
@@ -254,7 +260,8 @@ def open_from_model(arguments: Any, *, session_id: str = "") -> dict:
     return {
         "ok": True,
         "card": "earn_deposit",
-        "shown": "coinfello_pane",
+        "placement": "pane",
+        "opened": False,
         "view": "earn",
         "request_id": record["id"],
         "preselect": chosen,

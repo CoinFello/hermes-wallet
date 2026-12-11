@@ -61,8 +61,8 @@ CoinFello is declared under `oauth:` in `plugin.yaml`, you run
 attaches the grant. The plugin never sees a token. The agent gets fast reads
 over your wallet (balances, positions, LP ranges, open orders, activity,
 prices, yields, quotes) and Fello, CoinFello's DeFi agent, for everything
-else. The desktop pane shows the wallet, and CoinFello's cards when the agent
-shows one.
+else. The desktop pane shows the wallet, and on Hermes desktop the cards the
+agent shows appear right in the chat.
 
 ## What you get
 
@@ -81,7 +81,7 @@ shows one.
 | `coinfello_execute` | Run a prepared intent or a staged Fello action, only after you approve its summary in Hermes |
 | `coinfello_transfer_status` | What a swap/bridge actually delivered: completed, wrong_token, refunded, failed |
 | `coinfello_yields` / `_prices` | Market reads |
-| `coinfello_show_card` | Show a CoinFello card: drawn in the desktop pane; other surfaces get its text |
+| `coinfello_show_card` | Show a live CoinFello card: posted in the chat on Hermes desktop (in the pane when Hermes cannot post it); other surfaces get its text |
 | `coinfello_set_daily_limit` / `_limit_status` | Lower the daily limit, or ask the human to approve a raise |
 
 **Desktop pane** (desktop half of the same package):
@@ -107,7 +107,8 @@ Screenshots use demo data.
   tabs; **Activity** lists every transaction, failed ones included.
 - **Settings**: the agent's daily spending limit, your account and sign-out,
   and appearance.
-- **Cards** the agent shows appear at the top of the pane (see below).
+- **Cards** the agent shows appear in the chat. One Hermes could not post
+  there appears at the top of the pane instead (see below).
 - Statusbar connection chip.
 
 ## Install
@@ -131,6 +132,13 @@ Restart Hermes. The agent tools appear as `coinfello_*`. The desktop pane
 appears after **Reload desktop plugins** in the command palette (Ctrl+K, or
 Cmd+K on macOS); the desktop half is opt-in and is listed under
 Capabilities → Plugins.
+
+Cards in the chat need Hermes 0.23.5 or newer and your consent: when you
+install or enable the plugin, Hermes asks whether CoinFello may **post cards
+in chats** (the `conversation.cards` capability). Allow it. A non-interactive
+install does not grant it; `hermes plugins enable coinfello` asks again.
+Check it with `hermes plugins capabilities coinfello`. Without it, cards
+appear in the pane instead.
 
 ### Sign in
 
@@ -263,17 +271,29 @@ sign-in card is left out, the pane has its own sign-in).
    only the arguments the tool's schema declares, never a session token.
 2. On **Hermes desktop** (`ctx.session_surface() == "desktop"`) the raw
    result becomes a card record (memory and `<hermes home>/coinfello/cards/`,
-   0600, 24 hours), the pane is told (`plugin.coinfello.card.shown`), and the
-   agent is told the card is in the pane. On every other surface (Telegram,
-   CLI, ...) the agent gets the card's full text and no card is stored.
-3. The pane fetches `/cards/{id}`: the card's HTML with a CSP meta tag and
-   the theme injected, as a `data:` URL, plus the tool input and result. It
-   mounts it in a `SandboxedFrame` (`allow-scripts` only: opaque origin, no
-   storage, no popups) and answers the card's MCP Apps bridge.
+   0600, 24 hours), and the plugin posts it into the chat with Hermes's
+   `ctx.post_card`: a card row holding a `coinfello-card` directive with the
+   record's id, which the desktop half draws right after the agent's reply.
+   The row's text (the card's title and text) is what other views of the
+   chat, such as the TUI, show instead. When Hermes cannot post it (older
+   than 0.23.5, no consent, or a refusal such as its rate limit of 6 cards a
+   minute), the pane is told instead (`plugin.coinfello.card.shown`) and
+   draws the card at its top. The result tells the agent which happened:
+   `placement` is `chat` (with `posted`: `queued`, `duplicate`, or
+   `uncertain` when Hermes could not confirm it, in which case nothing goes
+   to the pane), `pane` (with `pane_reason`) or `none`. On every other
+   surface (Telegram, CLI, ...) the agent gets the card's full text and no
+   card is stored.
+3. The card row, or the pane, fetches `/cards/{id}`: the card's HTML with a
+   CSP meta tag and the theme injected, as a `data:` URL, plus the tool input
+   and result. It mounts it in a `SandboxedFrame` (`allow-scripts` only:
+   opaque origin, no storage, no popups) and answers the card's MCP Apps
+   bridge. A row whose record is gone or past its 24 hours says so and asks
+   for the card again.
 
-What a card may call, checked in the pane and again in Python:
+What a card may call, checked in the desktop half and again in Python:
 
-| Card | Relayed | Needs the human's Confirm in the pane |
+| Card | Relayed | Needs the human's Confirm on the card |
 |---|---|---|
 | every card | its own `show_*_card` (refresh), `whoami` | |
 | quote | `prepare_swap`, `prepare_send`, `show_status_card` | `execute_intent` |
@@ -288,7 +308,7 @@ The yield and earn deposit cards are one flow in one frame: coinfello-web
 builds both documents with both renderers, so a yield row's **Deposit**
 calls `show_earn_deposit_card({yield_id})` and draws the result's
 `structuredContent` in place, and the deposit card's **Browse yields** does
-the same with `show_yield_card`. The pane relays these like any
+the same with `show_yield_card`. The desktop half relays these like any
 `tools/call` and hands the raw result back; it does not mount a second card
 or open the Earn view. The frame keeps the record and allowlist of the card
 that was shown, which is why each one lists the other's show tool and the
@@ -310,9 +330,12 @@ The card's CSP: `default-src 'none'; script-src 'unsafe-inline'; style-src
 connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`.
 
 Cards need Hermes 0.22.3 or newer (`ctx.session_surface`); on older Hermes
-the tool returns the card's text everywhere. The plugin does not advertise
-the MCP Apps extension to the server, so card tools always answer with
-their full text plus `structuredContent`, on every surface.
+the tool returns the card's text everywhere. Cards in the chat also need
+Hermes 0.23.5 or newer (`ctx.post_card`, which Hermes marks experimental)
+and the `conversation.cards` consent; otherwise they go to the pane. The
+plugin does not advertise the MCP Apps extension to the server, so card
+tools always answer with their full text plus `structuredContent`, on every
+surface.
 
 ### Swap, Earn and Full portfolio: CoinFello's own UI in Hermes
 
@@ -344,12 +367,15 @@ window but the host's own frame are ignored; heights are clamped to
 - **Earn preselects**: `&opportunity=<yield id>`, or `&token=<SYMBOL>&chain_id=<n>`,
   validated and percent-encoded by `coinfello_earn.frame_query`.
 - **From the agent**: `coinfello_show_card` with `card="earn_deposit"` on
-  Hermes desktop opens the Earn view (with any preselect from its
-  arguments) instead of the typed-yield-id card, and calls no CoinFello tool.
-  Other surfaces keep the card's text. This reuses `coinfello_show_card`
-  rather than adding a tool: it is where the agent already goes to deposit,
-  and it keeps the desktop-or-text rule in one place. A yield card's Deposit
-  inside the pane is not this path: it stays in the card (see the table above).
+  Hermes desktop asks the pane to open the Earn view (with any preselect
+  from its arguments) instead of the typed-yield-id card, and calls no
+  CoinFello tool. The pane opens it only while it is mounted, so the result
+  says `placement: "pane"` and `opened: false`, and the agent tells you to
+  open the pane if you do not see it. Other surfaces keep the card's text.
+  This reuses `coinfello_show_card` rather than adding a tool: it is where
+  the agent already goes to deposit, and it keeps the desktop-or-text rule
+  in one place. A yield card's Deposit is not this path: it stays in the
+  card (see the table above).
 - **Read-only sessions** may open Earn: the server decides whether to mint a
   token for browsing, and a refusal is shown in plain words.
 - **Older servers** (no `scope` on `create_embed_token`, or one without
@@ -422,6 +448,13 @@ override it with the plugin setting `walletconnect_project_id`.
 - `coinfello_execute` runs only intents this Hermes process prepared, once,
   after you approve the server's summary in Hermes.
 - Fast reads (`get_*`) are read-only.
+- Cards in the chat: Hermes saves each posted card's text (its title and the
+  same text the agent already got as the tool result) in the chat's history.
+  The model never sees that text; it sees only that CoinFello posted a card.
+  The row carries nothing but the card record's id: the record, with any
+  quote the card can confirm, stays in `<hermes home>/coinfello/cards/`
+  (0600) for 24 hours, and a Confirm still runs only from the card's own
+  confirmation.
 - Phone wallets: CoinFello never holds their keys; the phone signs and sends
   every transaction. The WalletConnect session keys (which let this Hermes
   ask the phone to sign) are stored only in the plugin's private state
@@ -493,10 +526,6 @@ no network or real credentials involved.
 ```
 
 ### Roadmap
-
-- **Wide cards**: cards target ~480px and the pane is ~320px, so a card that
-  overflows is scaled down. Opening a card in the main workspace
-  (`host.openWorkspace`) would give it full width.
 
 - **Tier 2**: MetaMask mobile via WalletConnect (QR pairing; transactions
   approved on-device).

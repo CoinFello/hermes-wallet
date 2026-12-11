@@ -17,6 +17,7 @@ const EXPORTS = [
   'CARD_HEIGHT_MIN', 'CARD_HEIGHT_MAX', 'CARD_CANCELLED_TEXT', 'CARD_PROTOCOL_VERSION',
   'cardToolDecision', 'stripSecrets', 'clampCardHeight', 'fitCard', 'isHttpsUrl',
   'createRateLimiter', 'createCardBridge', 'cardInitializeResult',
+  'INLINE_CARD_DIRECTIVE', 'INLINE_CARD_MAX_WIDTH', 'inlineCardId', 'inlineCardState', 'shownAtLabel',
 ]
 const bridge = new Function(`${source.slice(start, end)}\nreturn { ${EXPORTS.join(', ')} }`)()
 
@@ -291,4 +292,116 @@ test('isHttpsUrl', () => {
   assert.equal(bridge.isHttpsUrl('http://x.test/a'), false)
   assert.equal(bridge.isHttpsUrl('data:text/html,hi'), false)
   assert.equal(bridge.isHttpsUrl(42), false)
+})
+
+// -- cards posted into the chat (the transcript directive) -------------------------
+
+const CARD_ID = '0123456789abcdef0123456789abcdef'
+
+test('the inline directive is a name Hermes lets a plugin claim', () => {
+  assert.equal(bridge.INLINE_CARD_DIRECTIVE, 'coinfello-card')
+  assert.match(bridge.INLINE_CARD_DIRECTIVE, /^[a-z][a-z0-9-]{0,63}$/)
+})
+
+test('inlineCardId accepts a 32-hex id only', () => {
+  assert.equal(bridge.inlineCardId({ id: CARD_ID }), CARD_ID)
+  // Other attributes do not matter; only the id is read.
+  assert.equal(bridge.inlineCardId({ id: CARD_ID, title: 'x' }), CARD_ID)
+  for (const attrs of [
+    { id: CARD_ID.slice(1) }, // 31 chars
+    { id: `${CARD_ID}0` }, // 33 chars
+    { id: CARD_ID.toUpperCase() },
+    { id: `${CARD_ID.slice(1)}g` },
+    { id: ` ${CARD_ID.slice(1)}` },
+    { id: `${CARD_ID}\n` },
+    { id: '../cards/x' },
+    { id: '' },
+    {},
+    { card: CARD_ID },
+    { id: 12345678901234567890 },
+    { id: [CARD_ID] },
+    { id: { toString: () => CARD_ID } },
+    Object.create({ id: CARD_ID }), // inherited, not the directive's own
+    JSON.parse(`{"__proto__":{"id":"${CARD_ID}"}}`),
+    null,
+    undefined,
+    'id',
+  ]) {
+    assert.equal(bridge.inlineCardId(attrs), null, JSON.stringify(attrs))
+  }
+})
+
+test('inlineCardState maps every answer to a state', () => {
+  const doc = {
+    ok: true,
+    id: CARD_ID,
+    card: 'portfolio',
+    title: 'Portfolio',
+    uri: PORTFOLIO,
+    src: 'data:text/html;base64,PGh0bWw+PC9odG1sPg==',
+    tool_input: { arguments: {} },
+    tool_result: {},
+    created_at: 1765375500,
+  }
+  assert.equal(bridge.inlineCardState(doc, null), 'ready')
+  assert.equal(bridge.inlineCardState(doc, undefined), 'ready')
+
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'signed_out', error: 'Not signed in to CoinFello. Run hermes auth add.' }, null), 'signed_out')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'card', error: 'This card expired. Ask for it again.' }, null), 'expired')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'card', error: 'Unknown card.' }, null), 'unknown')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'card', error: 'This plugin does not draw that card.' }, null), 'unknown')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'card' }, null), 'unknown')
+
+  // The kind decides, not the wording: "expired" outside a card refusal is a plain error.
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'server', error: 'The session expired upstream.' }, null), 'error')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'server', error: 'MCPError: 502' }, null), 'error')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'read_only', error: 'This session is read-only.' }, null), 'error')
+  // A backend that predates error kinds.
+  assert.equal(bridge.inlineCardState({ ok: false, error: 'Unknown card.' }, null), 'error')
+  assert.equal(bridge.inlineCardState({ ok: false, error: 'Not signed in to CoinFello.' }, null), 'error')
+
+  // ctx.rest threw: the backend never answered, whatever an earlier answer said.
+  assert.equal(bridge.inlineCardState(undefined, new Error('Failed to fetch')), 'unreachable')
+  assert.equal(bridge.inlineCardState({ ok: false, kind: 'card', error: 'Unknown card.' }, new Error('timeout')), 'unreachable')
+  assert.equal(bridge.inlineCardState(doc, new Error('timeout')), 'unreachable')
+
+  // Nothing a frame could be mounted from.
+  for (const answer of [null, undefined, 'ok', { ok: true }, { ok: true, src: '' }, { ok: true, src: 42 }]) {
+    assert.equal(bridge.inlineCardState(answer, null), 'error', JSON.stringify(answer))
+  }
+})
+
+test('shownAtLabel shows the time today and the date otherwise', () => {
+  const now = new Date(2026, 11, 10, 18, 30).getTime()
+  const seconds = (...parts) => new Date(...parts).getTime() / 1000
+
+  assert.equal(bridge.shownAtLabel(seconds(2026, 11, 10, 14, 5), now, 'en-GB'), 'Shown 14:05')
+  assert.equal(bridge.shownAtLabel(seconds(2026, 11, 10, 0, 0), now, 'en-GB'), 'Shown 00:00')
+  assert.equal(bridge.shownAtLabel(seconds(2026, 11, 9, 23, 50), now, 'en-GB'), 'Shown 9 Dec, 23:50')
+  assert.equal(bridge.shownAtLabel(seconds(2025, 11, 10, 14, 5), now, 'en-GB'), 'Shown 10 Dec, 14:05')
+  // The person's own locale when none is given.
+  const local = bridge.shownAtLabel(seconds(2026, 11, 9, 14, 5), now)
+  assert.match(local, /^Shown \S/)
+  assert.ok(local.includes(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(2026, 11, 9))), local)
+
+  // A record without a usable time gets no label rather than a wrong one.
+  for (const value of [undefined, null, '', 'soon', 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(bridge.shownAtLabel(value, now, 'en-GB'), '', String(value))
+  }
+})
+
+test('an inline card is never wider than the card', () => {
+  assert.equal(bridge.INLINE_CARD_MAX_WIDTH, 480)
+  const inline = (column, reported, latched = null) =>
+    bridge.fitCard({ container: Math.min(column, bridge.INLINE_CARD_MAX_WIDTH), reported, latched })
+
+  // A wide message column: the card keeps its own width, unscaled.
+  assert.deepEqual(inline(960, 0), { layoutWidth: 480, scale: 1, latched: null })
+  assert.deepEqual(inline(960, 480), { layoutWidth: 480, scale: 1, latched: null })
+  // A narrow column and a card that needs more: laid out at its width, scaled to the column.
+  const narrow = inline(300, 520)
+  assert.equal(narrow.layoutWidth, 520)
+  assert.equal(narrow.latched, 520)
+  assert.ok(Math.abs(narrow.scale - 300 / 520) < 1e-9)
+  assert.deepEqual(inline(300, 300), { layoutWidth: 300, scale: 1, latched: null })
 })
