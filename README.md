@@ -454,8 +454,9 @@ override it with the plugin setting `walletconnect_project_id`.
   The row's directive carries only the card record's id. Its text is the
   card's text (for a quote, its figures and intent id), which cannot run
   anything: a Confirm still needs the card's own confirmation. The record,
-  with any quote the card can confirm, stays in
-  `<hermes home>/coinfello/cards/` (0600) for 24 hours.
+  with any quote the card can confirm, is kept in
+  `<hermes home>/coinfello/cards/` (0600) for 24 hours, then deleted the next
+  time CoinFello shows or lists a card.
 - Phone wallets: CoinFello never holds their keys; the phone signs and sends
   every transaction. The WalletConnect session keys (which let this Hermes
   ask the phone to sign) are stored only in the plugin's private state

@@ -57,9 +57,12 @@ HTML_TTL_SECONDS = 10 * 60
 CONFIRM_TTL_SECONDS = 120
 #: Relayed calls per card per minute (the pane enforces the same).
 CALLS_PER_MINUTE = 30
-#: Pane cards kept; the oldest go first. Chat cards leave only by TTL: each
-#: is what a row in the chat draws.
+#: Pane cards kept; the oldest go first.
 MAX_CARDS = 50
+#: Chat cards kept, apart from the pane's count: each is what a row in the
+#: chat draws, so only a card far behind newer ones leaves before its TTL.
+#: Bounds the store when an agent loops on cards.
+MAX_CHAT_CARDS = 300
 #: The transcript directive the desktop half claims; its only attribute is
 #: the card record's id.
 INLINE_DIRECTIVE = "coinfello-card"
@@ -153,9 +156,10 @@ _ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$")
 _HEAD_RE = re.compile(r"^\s*(?:<!doctype[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>", re.I)
 _HTML_TAG_RE = re.compile(r"<html\b[^>]*>", re.I)
 _THEME_ATTR_RE = re.compile(r"\sdata-theme\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
-# C0 controls but line break and tab, and DEL: the TUI and CLI print a
-# posted card's text, so an escape sequence in it would reach the terminal.
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# C0 controls but line break and tab, DEL and C1 controls: the TUI and CLI
+# print a posted card's text, so an escape sequence in it would reach the
+# terminal (C1 includes CSI and OSC, which many terminals obey in UTF-8).
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 CHAT_NOTE = (
     "The card is posted in this chat and appears right after your reply "
@@ -357,9 +361,14 @@ def _prune() -> None:
         for card_id in [k for k, v in _cards.items() if _expired(v)]:
             _delete(card_id)
         pane = [record for record in _cards.values() if record.get("placement") != "chat"]
-        extra = sorted(pane, key=lambda r: r.get("created_at") or 0)[:-MAX_CARDS]
+        chat = [record for record in _cards.values() if record.get("placement") == "chat"]
+        extra = _oldest_beyond(pane, MAX_CARDS) + _oldest_beyond(chat, MAX_CHAT_CARDS)
         for record in extra:
             _delete(record["id"])
+
+
+def _oldest_beyond(records: list, keep: int) -> list:
+    return sorted(records, key=lambda r: r.get("created_at") or 0)[:-keep]
 
 
 def save_card(record: dict) -> dict:

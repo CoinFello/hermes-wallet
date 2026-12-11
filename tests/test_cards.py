@@ -406,7 +406,7 @@ def test_the_posted_text_fits_hermes_limits():
     assert cards._post_text("Portfolio", "  \n ") == "CoinFello Portfolio"
 
 
-CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def test_the_posted_text_carries_no_control_characters(server):
@@ -416,6 +416,9 @@ def test_the_posted_text_carries_no_control_characters(server):
     assert cards._post_text("Quote", text) == (
         "CoinFello Quote\n\nPrice  [31m$1.00 [0m \nBell   Del \nTab\there")
     assert cards._post_text("Quote", "\x1b\x1b") == "CoinFello Quote"
+    # C1: CSI and an OSC 52 clipboard write hidden in a token symbol.
+    assert cards._post_text("Portfolio", "USDC\u009b2J\u009d52;c;QUJD\u009c 1.00") == (
+        "CoinFello Portfolio\n\nUSDC 2J 52;c;QUJD  1.00")
 
     poster = _bind(queued)
     cards._post_inline({"id": "a" * 32, "title": "Quote"}, text)
@@ -513,6 +516,26 @@ def test_the_card_cap_trims_the_pane_and_leaves_chat_cards_to_expire(server, tmp
         cards.get_card("d" * 32)
     with pytest.raises(cards.CardRefused, match="Unknown card"):
         cards.get_card(pane[0])
+
+
+def test_chat_cards_have_their_own_cap(server):
+    # An agent looping on cards can't grow the store without bound; the
+    # newest chat cards stay, whatever the pane holds.
+    now = time.time()
+    chat = [f"{index:032x}" for index in range(cards.MAX_CHAT_CARDS + 3)]
+    for age, card_id in enumerate(reversed(chat)):
+        cards.save_card({
+            "id": card_id, "card": "portfolio", "title": "Portfolio", "uri": cards.CARDS["portfolio"].uri,
+            "tool": "show_portfolio_card", "args": {}, "result": {}, "session_id": "", "intents": {},
+            "created_at": now - age, "placement": "chat",
+        })
+
+    assert cards.list_cards() == []
+    for card_id in chat[:3]:
+        with pytest.raises(cards.CardRefused, match="Unknown card"):
+            cards.get_card(card_id)
+    assert cards.get_card(chat[3])["placement"] == "chat"
+    assert cards.get_card(chat[-1])["placement"] == "chat"
 
 
 def test_posting_carries_no_money_path(server):
