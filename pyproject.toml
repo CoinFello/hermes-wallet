@@ -1,6 +1,6 @@
 [project]
 name = "hermes-coinfello"
-version = "0.3.4"
+version = "0.4.0"
 description = "Hermes Wallet by CoinFello: a CoinFello wallet, the Fello DeFi agent and a wallet pane for Hermes Agent"
 readme = "README.md"
 requires-python = ">=3.10"

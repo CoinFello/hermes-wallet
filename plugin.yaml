@@ -1,7 +1,7 @@
 name: coinfello
 label: Hermes Wallet by CoinFello
 kind: standalone
-version: "0.3.4"
+version: "0.4.0"
 author: CoinFello
 homepage: https://github.com/CoinFello/hermes-wallet
 description: >
