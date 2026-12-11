@@ -4,13 +4,15 @@ The contract under test:
   - the plugin calls show_<card>_card with the stored session, sending only
     the arguments the server declares and never a session token;
   - on Hermes desktop the raw result becomes a card record (memory + disk,
-    24 hours) and the pane is told; every other surface gets the full text;
+    24 hours) posted into the chat with ctx.post_card; when Hermes cannot
+    post it, the pane is told instead, and the result says which happened
+    (never "shown" on a guess); every other surface gets the full text;
   - only ui://coinfello/ HTML of the MCP Apps type is rendered, behind a
     CSP built from the resource's own _meta.ui.csp;
   - a card may relay only its own tools (refresh, named reads, prepare_*);
     execute_intent runs only for an intent this card prepared, and
     cancel_automation only for an automation it listed, each after a
-    confirmation the pane draws; everything else is refused;
+    confirmation the desktop half draws; everything else is refused;
   - credentials never cross to the card, in either direction.
 """
 
@@ -19,7 +21,11 @@ from __future__ import annotations
 from conftest import bearer_transport
 import base64
 import json
+import logging
+import re
+import sys
 import time
+import types
 
 import pytest
 
@@ -29,6 +35,7 @@ import coinfello_trades as trades
 from coinfello_mcp import CLIENT_INFO, USER_AGENT, CoinFelloMCP, MCPError
 
 INTENT = "66666666-6666-6666-6666-666666666666"
+_REAL_ANNOUNCE = cards._announce
 
 
 @pytest.fixture
@@ -45,6 +52,7 @@ def server(mock_mcp, isolated_state, monkeypatch, tmp_path):
     monkeypatch.setattr(cards, "_announce", lambda card_id: announced.append(card_id) or True)
     mock_mcp.announced = announced
     monkeypatch.setattr(cards, "_surface_reader", None)
+    monkeypatch.setattr(cards, "_poster", None, raising=False)
     return mock_mcp
 
 
@@ -56,12 +64,80 @@ def _show(name="portfolio", arguments=None, surface="desktop"):
     return cards.show_card(name, arguments or {}, session_id="sess-7", surface=surface)
 
 
+class FakeCtx:
+    """A Hermes plugin context holding only what it is given: Hermes before
+    0.22.3 has no ``session_surface``, and before 0.23.5 no ``post_card``."""
+
+    def __init__(self, *, session_surface=None, post_card=None):
+        if session_surface is not None:
+            self.session_surface = lambda: session_surface
+        if post_card is not None:
+            self.post_card = post_card
+
+
+class Poster:
+    """A fake ``ctx.post_card``: records each call, then raises ``raises`` or
+    answers ``answer`` (a dict, or a function of the posted card)."""
+
+    def __init__(self, answer=None, raises=None):
+        self.answer, self.raises, self.calls = answer, raises, []
+
+    def __call__(self, card, **keywords):
+        self.calls.append((card, keywords))
+        if self.raises is not None:
+            raise self.raises
+        return self.answer(card) if callable(self.answer) else self.answer
+
+
+def queued(card):
+    return {"ok": True, "card_id": card["id"], "status": "queued"}
+
+
+def duplicate(card):
+    return {"ok": True, "card_id": card["id"], "status": "duplicate"}
+
+
+def refused(code):
+    return lambda card: {"ok": False, "error": code, "detail": "from the fake"}
+
+
+def uncertain(code):
+    return lambda card: {"ok": False, "error": code, "certain": False}
+
+
+def _bind(answer=queued, surface="desktop", raises=None):
+    poster = Poster(answer, raises)
+    cards.bind_host(FakeCtx(session_surface=surface, post_card=poster))
+    return poster
+
+
+def _ask(name="portfolio", arguments=None):
+    """coinfello_show_card as the tool calls it: the surface from the context."""
+    return cards.show_card(name, arguments or {}, session_id="sess-7")
+
+
+@pytest.fixture
+def broadcasts(server, monkeypatch):
+    """The real ``_announce`` over a fake Hermes event bridge: every event the
+    desktop pane would be sent."""
+    sent = []
+    package = types.ModuleType("hermes_cli")
+    events = types.ModuleType("hermes_cli.plugin_events")
+    events.broadcast_plugin_event = lambda plugin, event, payload: sent.append((plugin, event, payload))
+    package.plugin_events = events
+    monkeypatch.setitem(sys.modules, "hermes_cli", package)
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_events", events)
+    monkeypatch.setattr(cards, "_announce", _REAL_ANNOUNCE)
+    return sent
+
+
 # -- showing a card: surface-dependent replies ---------------------------------
 
 def test_desktop_stores_the_raw_result_and_tells_the_pane(server):
+    # No post_card bound (Hermes before 0.23.5): the pane gets the card.
     out = _show(arguments={"chain_ids": [8453], "signed_in": True, "test_grant": "tok-model", "bogus": 1})
-    assert out["shown"] == "coinfello_pane"
-    assert out["note"] == cards.PANE_NOTE
+    assert out["placement"] == "pane" and out["pane_reason"] == "unavailable"
+    assert out["note"] == cards._pane_note("unavailable")
     # The server's "Model note" assumes the card sits at the tool call; ours
     # says where it really is. The data text stays whole.
     assert out["text"].startswith("Portfolio: $2,500.00")
@@ -75,14 +151,17 @@ def test_desktop_stores_the_raw_result_and_tells_the_pane(server):
     assert record["result"]["structuredContent"]["totalValueUsd"] == 2500.0
 
 
-@pytest.mark.parametrize("surface", ["telegram", "cli", ""])
-def test_other_surfaces_get_the_full_text_and_no_card(server, surface):
-    out = _show(surface=surface)
-    assert out["shown"] is False
+@pytest.mark.parametrize("surface", ["telegram", "cli", "tui", "cron", ""])
+def test_other_surfaces_get_the_full_text_and_no_card(server, surface, tmp_path):
+    poster = _bind(queued, surface=surface)
+    out = _ask()
+    assert out["placement"] == "none" and "card_id" not in out
     assert "USDC on Base: $1,000.00" in out["text"]
     assert (surface or "unknown") in out["note"]
     assert "include its items" in out["note"]
-    assert cards.list_cards() == []
+    assert poster.calls == []
+    assert cards.list_cards() == [] and cards._cards == {}
+    assert list((tmp_path / "cards").glob("*.json")) == []
     assert server.announced == []
 
 
@@ -92,10 +171,10 @@ def test_the_surface_comes_from_the_plugin_context(server):
             return "desktop"
 
     cards.bind_host(Ctx())
-    assert cards.show_card("portfolio", {})["shown"] == "coinfello_pane"
+    assert cards.show_card("portfolio", {})["placement"] == "pane"
     cards.bind_host(object())  # Hermes before 0.22.3: no session_surface
     assert cards.session_surface() == ""
-    assert cards.show_card("portfolio", {})["shown"] is False
+    assert cards.show_card("portfolio", {})["placement"] == "none"
 
 
 def test_the_sign_in_card_is_not_offered(server):
@@ -111,7 +190,7 @@ def test_a_card_declaring_an_unknown_resource_is_not_drawn(server):
 
 
 def test_the_flat_ui_resourceUri_key_still_counts(server):
-    assert _show("yield", {"token": "USDC"})["shown"] == "coinfello_pane"
+    assert _show("yield", {"token": "USDC"})["placement"] == "pane"
     assert _calls(server)[-1] == ("show_yield_card", {"token": "USDC"})
 
 
@@ -127,6 +206,362 @@ def test_a_missing_required_argument_names_it_and_the_call_shape(server):
 def test_a_server_without_the_card_says_so(server):
     with pytest.raises(RuntimeError, match="no perp card yet"):
         _show("perp")
+
+
+# -- on Hermes desktop: the card goes into the chat (ctx.post_card) ---------------
+
+def test_desktop_posts_the_card_into_the_chat_and_not_the_pane(server, broadcasts, tmp_path):
+    poster = _bind(queued)
+    out = _ask()
+    card_id = out["card_id"]
+    assert out["placement"] == "chat" and out["posted"] == "queued"
+    assert out["note"] == cards.CHAT_NOTE
+    assert "shown" not in out and "pane_reason" not in out
+    assert out["text"].startswith("Portfolio: $2,500.00")
+    # One call on the handler's own thread, to the chat Hermes bound to this
+    # turn: no session_key, no origin.
+    [(card, keywords)] = poster.calls
+    assert keywords == {}
+    assert card == {
+        "id": card_id,
+        "text": cards._post_text("Portfolio", out["text"]),
+        "directive": {"name": "coinfello-card", "attrs": {"id": card_id}},
+    }
+    assert card["text"].startswith("CoinFello Portfolio\n\nPortfolio: $2,500.00")
+    assert broadcasts == []
+    on_disk = json.loads((tmp_path / "cards" / f"{card_id}.json").read_text())
+    assert on_disk["placement"] == "chat"
+    assert cards.list_cards() == []
+    # The chat's card row mounts the same record the pane would have.
+    assert cards.card_document(card_id)["id"] == card_id
+
+
+#: Each card's show tool with the arguments it requires, on a server that
+#: has every card the plugin knows.
+CARD_ARGUMENTS = {
+    "quote": {"intent_id": INTENT},
+    "yield": {"token": "USDC"},
+    "error": {"kind": "network"},
+}
+
+
+@pytest.fixture
+def every_card(server, monkeypatch):
+    names = {kind.tool: name for name, kind in cards.CARDS.items()}
+
+    def declared(tool):
+        return tuple(CARD_ARGUMENTS.get(names.get(tool), {}))
+
+    def result(tool, payload=None, **_):
+        title = cards.CARDS[names[tool]].title
+        return {"content": [{"type": "text", "text": f"Model note: drawn at the tool call.\n{title}: 3 rows"}],
+                "structuredContent": {"tool": tool}}
+
+    monkeypatch.setattr(core, "supports", lambda tool: True)
+    monkeypatch.setattr(core, "card_resource_uri", lambda tool: cards.CARDS[names[tool]].uri if tool in names else "")
+    monkeypatch.setattr(core, "tool_params", lambda tool: frozenset(declared(tool)))
+    monkeypatch.setattr(core, "tool_required", declared)
+    monkeypatch.setattr(core, "call_result", result)
+    return server
+
+
+# earn_deposit on desktop opens the pane's Earn view instead (test_earn.py).
+@pytest.mark.parametrize("name", [name for name in cards.CARDS if name != "earn_deposit"])
+def test_every_card_posts_inline(every_card, name):
+    poster = _bind(queued)
+    out = _ask(name, CARD_ARGUMENTS.get(name))
+    assert out["card"] == name
+    assert out["placement"] == "chat" and out["posted"] == "queued"
+    [(card, _)] = poster.calls
+    assert card["directive"] == {"name": cards.INLINE_DIRECTIVE, "attrs": {"id": out["card_id"]}}
+    assert card["text"] == f"CoinFello {cards.CARDS[name].title}\n\n{cards.CARDS[name].title}: 3 rows"
+
+
+def test_a_duplicate_receipt_counts_as_posted(server, broadcasts):
+    _bind(duplicate)
+    out = _ask()
+    assert out["placement"] == "chat" and out["posted"] == "duplicate"
+    assert out["note"] == cards.CHAT_NOTE
+    assert broadcasts == [] and cards.list_cards() == []
+
+
+CERTAIN_REFUSALS = [
+    "consent_required", "no_conversation", "invalid_target", "group_not_allowed", "invalid_card",
+    "card_conflict", "rate_limited", "gateway_unavailable", "on_event_loop", "refused", "a_future_code",
+]
+
+
+@pytest.mark.parametrize("code", CERTAIN_REFUSALS)
+def test_a_certain_refusal_uses_the_pane_and_the_model_gets_every_row(server, broadcasts, code):
+    poster = _bind(refused(code))
+    out = _ask()
+    assert out["placement"] == "pane" and out["pane_reason"] == code
+    assert "posted" not in out and "shown" not in out
+    assert len(poster.calls) == 1
+    assert broadcasts == [(cards.PLUGIN_ID, cards.CARD_SHOWN_EVENT, {"id": out["card_id"]})]
+    assert [(card["id"], card["placement"]) for card in cards.list_cards()] == [(out["card_id"], "pane")]
+    assert out["note"] == cards._pane_note(code)
+    assert "include its items" in out["note"]
+    assert "USDC on Base: $1,000.00" in out["text"]
+
+
+@pytest.mark.parametrize("code, words", [
+    ("unavailable", "this Hermes cannot post cards in chat; 0.23.5 or newer can"),
+    ("consent_required", "card posting is not allowed for CoinFello yet; `hermes plugins enable coinfello` asks for it"),
+    ("rate_limited", "too many cards in a minute"),
+    ("no_conversation", "Hermes refused it: no_conversation"),
+    ("unsupported", "this Hermes setup does not let plugins post cards in chat"),
+    ("a_future_code", "Hermes refused it: a_future_code"),
+])
+def test_the_pane_note_says_why_in_words(code, words):
+    assert cards._pane_note(code) == cards.PANE_NOTE.format(reason=words)
+
+
+@pytest.mark.parametrize("code", ["cancelled", "post_failed", "timeout"])
+def test_an_uncertain_result_never_falls_back(server, broadcasts, code):
+    _bind(uncertain(code))
+    out = _ask()
+    assert out["placement"] == "chat" and out["posted"] == "uncertain"
+    assert "pane_reason" not in out
+    assert out["note"] == cards.UNCERTAIN_NOTE
+    assert broadcasts == []
+    assert cards.list_cards() == []
+    # The card may still land after the reply, so its record stays.
+    assert cards.card_document(out["card_id"])["id"] == out["card_id"]
+
+
+def test_an_accepted_post_in_a_status_this_plugin_does_not_know_is_not_copied(server, broadcasts):
+    # Hermes took the card, so a pane copy could be a second live card.
+    _bind(lambda card: {"ok": True, "card_id": card["id"], "status": "scheduled"})
+    out = _ask()
+    assert out["placement"] == "chat" and out["posted"] == "uncertain"
+    assert out["note"] == cards.UNCERTAIN_NOTE
+    assert broadcasts == [] and cards.list_cards() == []
+
+
+@pytest.mark.parametrize("answer", [{"ok": False}, {"ok": False, "error": "Not A Code!"}, {"ok": False, "error": 7}])
+def test_a_refusal_without_a_readable_code_still_uses_the_pane(server, broadcasts, answer):
+    _bind(lambda card: answer)
+    out = _ask()
+    assert out["placement"] == "pane" and out["pane_reason"] == "unknown"
+    assert out["note"] == cards._pane_note("unknown")
+    assert broadcasts == [(cards.PLUGIN_ID, cards.CARD_SHOWN_EVENT, {"id": out["card_id"]})]
+
+
+def test_hermes_without_post_card_uses_the_pane(server, broadcasts):
+    cards.bind_host(FakeCtx(session_surface="desktop"))
+    out = _ask()
+    assert out["placement"] == "pane" and out["pane_reason"] == "unavailable"
+    assert "0.23.5 or newer" in out["note"]
+    assert broadcasts == [(cards.PLUGIN_ID, cards.CARD_SHOWN_EVENT, {"id": out["card_id"]})]
+    assert [card["id"] for card in cards.list_cards()] == [out["card_id"]]
+
+
+@pytest.mark.parametrize("poster", [
+    Poster(raises=RuntimeError("plugins.isolation: host cannot post cards")),  # PluginHostUnsupported
+    Poster(answer=None),  # an answer this plugin cannot read
+])
+def test_a_poster_that_raises_uses_the_pane(server, broadcasts, poster):
+    cards.bind_host(FakeCtx(session_surface="desktop", post_card=poster))
+    out = _ask()
+    assert out["placement"] == "pane" and out["pane_reason"] == "unsupported"
+    assert broadcasts == [(cards.PLUGIN_ID, cards.CARD_SHOWN_EVENT, {"id": out["card_id"]})]
+
+
+def test_a_poster_that_raises_leaves_a_trace_without_the_card(server, caplog):
+    caplog.set_level(logging.DEBUG, logger="coinfello_cards")
+    _bind(raises=RuntimeError("Portfolio: $2,500.00 could not be posted"))
+    out = _ask()
+    assert out["pane_reason"] == "unsupported"
+    assert "RuntimeError" in caplog.text
+    # Only the exception's class: its message may echo the card.
+    assert "$2,500.00" not in caplog.text and "Portfolio" not in caplog.text
+
+
+def _post_text_case(body_length):
+    # Lines of 99 characters, the last one shorter, so the cut has line
+    # breaks to choose from. Heading plus blank line: 21 characters.
+    lines, rest = divmod(body_length, 100)
+    return ("y" * 99 + "\n") * lines + "z" * rest
+
+
+def test_the_posted_text_fits_hermes_limits():
+    heading = "CoinFello Portfolio\n\n"
+    exact = _post_text_case(cards.POST_TEXT_MAX - len(heading))
+    assert len(heading + exact) == cards.POST_TEXT_MAX
+    assert cards._post_text("Portfolio", exact) == heading + exact
+
+    over = _post_text_case(cards.POST_TEXT_MAX - len(heading) + 1)
+    full = heading + over
+    assert len(full) == cards.POST_TEXT_MAX + 1
+    cut = cards._post_text("Portfolio", over)
+    assert len(cut) <= cards.POST_TEXT_MAX and cut.endswith("…")
+    kept = cut[:-1]
+    assert full.startswith(kept) and full[len(kept)] == "\n"  # whole lines only
+
+    one_line = cards._post_text("Portfolio", "x" * 5000)
+    assert len(one_line) <= cards.POST_TEXT_MAX and one_line.endswith("x…")
+
+    assert cards._post_text("Portfolio", "") == "CoinFello Portfolio"
+    assert cards._post_text("Portfolio", "  \n ") == "CoinFello Portfolio"
+
+
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def test_the_posted_text_carries_no_control_characters(server):
+    # The TUI and CLI print the row's text: an escape sequence in a card's
+    # text must not reach the terminal. Line breaks and tabs stay.
+    text = "Price \x1b[31m$1.00\x1b[0m\r\nBell\x07\x00 Del\x7f\nTab\there"
+    assert cards._post_text("Quote", text) == (
+        "CoinFello Quote\n\nPrice  [31m$1.00 [0m \nBell   Del \nTab\there")
+    assert cards._post_text("Quote", "\x1b\x1b") == "CoinFello Quote"
+    # C1: CSI and an OSC 52 clipboard write hidden in a token symbol.
+    assert cards._post_text("Portfolio", "USDC\u009b2J\u009d52;c;QUJD\u009c 1.00") == (
+        "CoinFello Portfolio\n\nUSDC 2J 52;c;QUJD  1.00")
+
+    poster = _bind(queued)
+    cards._post_inline({"id": "a" * 32, "title": "Quote"}, text)
+    [(card, _)] = poster.calls
+    assert CONTROL_CHARACTERS.search(card["text"]) is None
+    assert "\x1b" not in card["text"] and "\n" in card["text"] and "\t" in card["text"]
+
+    # Replaced before the cut: the limit still holds.
+    long = cards._post_text("Quote", "\x1b" * 5000)
+    assert long == "CoinFello Quote"
+    over = cards._post_text("Quote", ("\x1b[0m" + "x" * 95 + "\n") * 40)
+    assert len(over) <= cards.POST_TEXT_MAX and CONTROL_CHARACTERS.search(over) is None
+
+
+def test_the_post_matches_hermes_grammar(server):
+    poster = _bind(queued)
+    out = _ask()
+    [(card, _)] = poster.calls
+    assert re.fullmatch(r"[a-z][a-z0-9-]{0,63}", cards.INLINE_DIRECTIVE)
+    assert set(card) <= {"id", "text", "directive"}
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", card["id"])
+    assert 1 <= len(card["text"]) <= cards.POST_TEXT_MAX
+    assert set(card["directive"]) == {"name", "attrs"}
+    assert card["directive"]["name"] == cards.INLINE_DIRECTIVE
+    attrs = card["directive"]["attrs"]
+    assert attrs == {"id": out["card_id"]}
+    assert all(re.fullmatch(r"[a-z][A-Za-z0-9_-]{0,63}", key) and isinstance(value, str)
+               for key, value in attrs.items())
+    assert len(attrs) <= 16 and len(json.dumps(attrs)) <= 2048
+
+
+@pytest.mark.parametrize("surface, answer, raises", [
+    ("desktop", queued, None),
+    ("desktop", duplicate, None),
+    ("desktop", refused("rate_limited"), None),
+    ("desktop", uncertain("timeout"), None),
+    ("desktop", None, RuntimeError("isolated")),
+    ("desktop", "no post_card", None),
+    ("cli", queued, None),
+    ("", queued, None),
+])
+def test_no_result_says_shown(server, surface, answer, raises):
+    if answer == "no post_card":
+        cards.bind_host(FakeCtx(session_surface=surface))
+    else:
+        _bind(answer, surface=surface, raises=raises)
+    out = _ask()
+    assert "shown" not in out
+    assert out["placement"] in {"chat", "pane", "none"}
+
+
+def test_the_pane_lists_only_the_cards_it_draws(server):
+    now = time.time()
+
+    def record(card_id, age, **placement):
+        cards.save_card({
+            "id": card_id, "card": "portfolio", "title": "Portfolio", "uri": cards.CARDS["portfolio"].uri,
+            "tool": "show_portfolio_card", "args": {}, "result": {}, "session_id": "", "intents": {},
+            "created_at": now - age, **placement,
+        })
+
+    record("a" * 32, 1)  # written before cards could go into the chat
+    record("b" * 32, 2, placement="pane")
+    record("c" * 32, 3, placement="chat")
+    assert [(card["id"], card["placement"]) for card in cards.list_cards()] == [
+        ("a" * 32, "pane"), ("b" * 32, "pane")]
+    # A chat card is still a live card for its own row in the chat.
+    assert cards.get_card("c" * 32)["placement"] == "chat"
+
+
+def test_the_card_cap_trims_the_pane_and_leaves_chat_cards_to_expire(server, tmp_path):
+    # A chat card is what a row in the chat draws: trimming it by count would
+    # turn a quote still on screen into "no longer in Hermes".
+    now = time.time()
+
+    def record(card_id, age, **placement):
+        cards.save_card({
+            "id": card_id, "card": "portfolio", "title": "Portfolio", "uri": cards.CARDS["portfolio"].uri,
+            "tool": "show_portfolio_card", "args": {}, "result": {}, "session_id": "", "intents": {},
+            "created_at": now - age, **placement,
+        })
+
+    chat = "c" * 32
+    record(chat, 1000, placement="chat")
+    record("d" * 32, 999)  # no placement: written before cards could go into the chat
+    pane = [f"{index:032x}" for index in range(cards.MAX_CARDS + 5)]
+    for age, card_id in enumerate(reversed(pane)):
+        record(card_id, age, placement="pane")
+
+    listed = cards.list_cards()
+    assert [card["id"] for card in listed] == list(reversed(pane))[:cards.MAX_CARDS]
+    assert cards.get_card(chat)["placement"] == "chat"
+    assert (tmp_path / "cards" / f"{chat}.json").exists()
+    with pytest.raises(cards.CardRefused, match="Unknown card"):
+        cards.get_card("d" * 32)
+    with pytest.raises(cards.CardRefused, match="Unknown card"):
+        cards.get_card(pane[0])
+
+
+def test_chat_cards_have_their_own_cap(server):
+    # An agent looping on cards can't grow the store without bound; the
+    # newest chat cards stay, whatever the pane holds.
+    now = time.time()
+    chat = [f"{index:032x}" for index in range(cards.MAX_CHAT_CARDS + 3)]
+    for age, card_id in enumerate(reversed(chat)):
+        cards.save_card({
+            "id": card_id, "card": "portfolio", "title": "Portfolio", "uri": cards.CARDS["portfolio"].uri,
+            "tool": "show_portfolio_card", "args": {}, "result": {}, "session_id": "", "intents": {},
+            "created_at": now - age, "placement": "chat",
+        })
+
+    assert cards.list_cards() == []
+    for card_id in chat[:3]:
+        with pytest.raises(cards.CardRefused, match="Unknown card"):
+            cards.get_card(card_id)
+    assert cards.get_card(chat[3])["placement"] == "chat"
+    assert cards.get_card(chat[-1])["placement"] == "chat"
+
+
+def test_posting_carries_no_money_path(server):
+    _prepare_bridge()
+    poster = _bind(queued)
+    out = _ask("quote", {"intent_id": INTENT})
+    card_id = out["card_id"]
+    assert out["placement"] == "chat"
+    assert cards.get_card(card_id)["intents"][INTENT]["summary"]["bridges"] == ["layerswap"]
+    [(card, _)] = poster.calls
+    # The card's own text names its intent, as the server writes it; the
+    # row's id and directive never do.
+    assert f"intent {INTENT}" in card["text"]
+    assert INTENT not in json.dumps({key: value for key, value in card.items() if key != "text"})
+    posted = json.dumps(card)
+    for leaked in ("intents", "summary", "confirm", "layerswap", "expires_at", "tok-live"):
+        assert leaked not in posted
+    # Nothing in the chat's row can run the trade: only the confirmation
+    # card_call hands out does, once.
+    for forged in ("", card_id, INTENT):
+        with pytest.raises(cards.CardRefused, match="expired"):
+            cards.card_execute(card_id, forged)
+    assert "execute_intent" not in [name for name, _ in _calls(server)]
+    preview = cards.card_call(card_id, "execute_intent", {"intent_id": INTENT})["confirm"]
+    assert cards.card_execute(card_id, preview["confirm_id"])["tool"] == "execute_intent"
+    assert _calls(server)[-1] == ("execute_intent", {"intent_id": INTENT})
 
 
 # -- secrets ------------------------------------------------------------------
@@ -675,14 +1110,14 @@ def test_the_tool_takes_hermes_context_keywords_and_reads_the_surface(monkeypatc
     def fake_show(card, arguments, *, session_id=""):
         seen.update(card=card, arguments=arguments, session_id=session_id,
                     surface=plugin._cards.session_surface())
-        return {"ok": True, "shown": "coinfello_pane"}
+        return {"ok": True, "placement": "chat"}
 
     monkeypatch.setattr(plugin._cards, "show_card", fake_show)
     handler = ctx.handlers["coinfello_show_card"]
     # What model_tools passes every plugin handler (narrowed by signature).
     out = json.loads(handler({"card": "yield", "arguments": {"token": "USDC"}},
                              task_id="t-1", session_id="sess-9", user_task="..."))
-    assert out == {"ok": True, "shown": "coinfello_pane"}
+    assert out == {"ok": True, "placement": "chat"}
     assert seen == {"card": "yield", "arguments": {"token": "USDC"}, "session_id": "sess-9", "surface": "desktop"}
     assert json.loads(handler({"card": "yield", "arguments": "USDC"}))["error"].startswith("arguments is an object")
 
@@ -711,7 +1146,7 @@ def show_tool(monkeypatch, server):
 def test_arguments_beside_card_are_taken_as_the_cards_own(show_tool, server):
     # What Claude Sonnet 4.6 sent live: the yield card's arguments at the top level.
     out = show_tool({"card": "yield", "token": "USDC", "chain_ids": [8453]})
-    assert out["shown"] == "coinfello_pane"
+    assert out["placement"] == "pane"
     assert _calls(server)[-1] == ("show_yield_card", {"token": "USDC", "chain_ids": [8453]})
 
 
@@ -742,6 +1177,23 @@ def test_the_tool_schema_offers_every_card_but_sign_in(monkeypatch):
     assert schema["required"] == ["card"]
     assert schema["properties"]["card"]["enum"] == list(cards.CARDS)
     assert "sign_in" not in schema["properties"]["card"]["enum"]
+
+
+def test_the_agent_is_told_where_cards_go_without_em_dashes(monkeypatch):
+    import coinfello_earn as earn
+
+    plugin = _load_plugin(monkeypatch)
+    ctx = _Ctx("desktop")
+    plugin.register(ctx)
+    description = ctx.schemas["coinfello_show_card"]["description"]
+    assert "posted in this chat and shown right after your reply" in description
+    assert "a copy goes to the CoinFello pane and you get the full text" in description
+    assert "Read `placement` and `note`" in description
+    assert "not inline" not in description
+    texts = [description, cards.CHAT_NOTE, cards.PANE_NOTE, cards.UNCERTAIN_NOTE, cards.NO_CARD_NOTE,
+             *cards.PANE_REASONS.values(), earn.EARN_NOTE, earn.EARN_FALLBACK_NOTE,
+             earn.EARN_DEPOSIT_ROWS_NOTE, earn.WHERE_CHAT, earn.WHERE_PANE]
+    assert [text for text in texts if "—" in text] == []
 
 
 # -- the pane's HTTP surface --------------------------------------------------------

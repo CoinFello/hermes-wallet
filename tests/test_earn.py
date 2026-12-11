@@ -8,8 +8,9 @@ The contract under test:
   - a read-only session still asks the server (it may allow browsing), and a
     refusal reaches the pane in its own words;
   - the preselect the frame URL carries is validated and percent-encoded;
-  - earn_deposit on Hermes desktop opens the pane's Earn view (no typed yield
-    id, no CoinFello call); every other surface keeps the card's text.
+  - earn_deposit on Hermes desktop asks the pane to open its Earn view (no
+    typed yield id, no CoinFello call) and says so as a request, since the
+    pane may be closed; every other surface keeps the card's text.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def server(mock_mcp, isolated_state, monkeypatch, tmp_path):
     monkeypatch.setattr(cards, "cards_dir", lambda: tmp_path / "cards")
     monkeypatch.setattr(cards, "_announce", lambda card_id: True)
     monkeypatch.setattr(cards, "_surface_reader", None)
+    monkeypatch.setattr(cards, "_poster", None, raising=False)
     monkeypatch.setattr(earn, "store_path", lambda: tmp_path / "coinfello" / "earn-request.json")
     announced: list[str] = []
     monkeypatch.setattr(earn, "_announce", lambda request_id: announced.append(request_id) or True)
@@ -54,6 +56,16 @@ def _calls(server):
 def _older_server(server):
     server.mock_state["embed_scopes"] = None
     core._capabilities.update(url=None, tools=frozenset(), at=0.0)
+
+
+class FakeCtx:
+    """A Hermes desktop plugin context with ``post_card`` (Hermes 0.23.5+)."""
+
+    def __init__(self, post_card):
+        self.post_card = post_card
+
+    def session_surface(self):
+        return "desktop"
 
 
 # -- minting ---------------------------------------------------------------------------
@@ -185,9 +197,9 @@ def _show(arguments=None, surface="desktop"):
 
 def test_desktop_opens_the_earn_view_and_calls_nothing(server):
     out = _show({"token": "USDC", "chain_id": 8453})
-    assert out["shown"] == "coinfello_pane" and out["view"] == "earn"
+    assert out["view"] == "earn"
     assert out["preselect"] == {"token": "USDC", "chain_id": 8453}
-    assert "Earn view is open" in out["note"] and "USDC on chain 8453" in out["note"]
+    assert "open CoinFello's Earn view" in out["note"] and "USDC on chain 8453" in out["note"]
     # No typed-id card, and nothing prepared: the human deposits in the view.
     assert [name for name, _ in _calls(server) if name.startswith(("show_", "prepare_"))] == []
     assert server.announced == [out["request_id"]]
@@ -196,6 +208,17 @@ def test_desktop_opens_the_earn_view_and_calls_nothing(server):
     assert pending["query"] == "token=USDC&chain_id=8453"
     assert "session_id" not in pending
     assert cards.list_cards() == []  # not a card: the pane opens a view
+
+
+def test_the_earn_view_is_reported_as_a_request(server):
+    # The pane opens it only while mounted, so nothing says it is on screen.
+    posted = []
+    cards.bind_host(FakeCtx(lambda card: posted.append(card) or {"ok": True, "status": "queued"}))
+    out = _show({"token": "USDC"})
+    assert out["placement"] == "pane" and out["opened"] is False
+    assert "shown" not in out
+    assert "may have to open the pane" in out["note"]
+    assert posted == []  # the Earn view is not a card in the chat
 
 
 def test_desktop_passes_an_opportunity_through(server):
@@ -228,7 +251,7 @@ def test_desktop_needs_a_session_first(server):
 @pytest.mark.parametrize("surface", ["telegram", "cli", ""])
 def test_other_surfaces_keep_the_cards_text(server, surface):
     out = _show({"yield_id": "y-1"}, surface=surface)
-    assert out["shown"] is False and out["card"] == "earn_deposit"
+    assert out["placement"] == "none" and out["card"] == "earn_deposit"
     assert out["text"] == "Deposit into a yield: enter its id."
     assert _calls(server)[-1] == ("show_earn_deposit_card", {"yield_id": "y-1"})
     assert earn.pending_request() is None
@@ -237,10 +260,27 @@ def test_other_surfaces_keep_the_cards_text(server, surface):
 def test_an_older_server_shows_the_yield_card_instead(server):
     _older_server(server)
     out = _show({"token": "USDC", "chain_id": 8453})
-    assert out["shown"] == "coinfello_pane" and out["card"] == "yield" and out["earn_view"] is False
-    assert "no Earn view for Hermes yet" in out["note"] and out["note"].startswith(cards.PANE_NOTE)
+    assert out["placement"] == "pane" and out["card"] == "yield" and out["earn_view"] is False
+    assert "no Earn view for Hermes yet" in out["note"]
+    assert out["note"].startswith(cards._pane_note("unavailable") + " ")
     assert _calls(server)[-1] == ("show_yield_card", {"token": "USDC", "chain_ids": [8453]})
     assert earn.pending_request() is None
+
+
+@pytest.mark.parametrize("answer, where", [
+    ({"ok": True, "status": "queued"}, "in this chat, after your reply"),
+    ({"ok": False, "error": "consent_required"}, "in the CoinFello pane"),
+])
+def test_the_fallback_yield_card_note_says_where_it_is(server, answer, where):
+    _older_server(server)
+    cards.bind_host(FakeCtx(lambda card: {**answer, "card_id": card["id"]}))
+    out = _show({"token": "USDC", "chain_id": 8453})
+    assert out["card"] == "yield" and out["earn_view"] is False
+    assert f"the read-only yield card is shown instead, {where}." in out["note"]
+    if out["placement"] == "chat":
+        assert out["note"].startswith(cards.CHAT_NOTE + " ") and "pane" not in out["note"]
+    else:
+        assert out["note"].startswith(cards._pane_note("consent_required") + " ")
 
 
 def test_an_older_server_whose_yield_card_has_deposit_says_so(server):
@@ -256,7 +296,7 @@ def test_an_older_server_without_a_token_keeps_the_deposit_card(server):
     # The yield card needs a token; a bare yield id is what the deposit card takes.
     _older_server(server)
     out = _show({"yield_id": "y-1"})
-    assert out["card"] == "earn_deposit" and out["shown"] == "coinfello_pane"
+    assert out["card"] == "earn_deposit" and out["placement"] == "pane"
     assert _calls(server)[-1] == ("show_earn_deposit_card", {"yield_id": "y-1"})
 
 
@@ -317,7 +357,7 @@ def test_the_pane_reads_a_read_only_refusal_in_plain_words(api, read_only):
 def test_the_pane_on_an_older_server_is_told_earn_needs_an_update(api, server):
     _older_server(server)
     refused = api.post(f"{BASE}/embed-token", json={"scope": "earn"}).json()
-    assert refused == {"ok": False, "error": core.EARN_NEEDS_UPDATE}
+    assert refused == {"ok": False, "error": core.EARN_NEEDS_UPDATE, "kind": "server"}
 
 
 def test_the_pane_picks_up_and_consumes_the_models_request(api, server):

@@ -14,9 +14,11 @@
  * in a main-area tab, all through one host; see "embedded views" below. The
  * agent's coinfello_show_card(card="earn_deposit") opens the Earn view.
  *
- * Cards the agent shows (coinfello_show_card) appear at the top of the pane:
- * CoinFello's MCP App cards, each in a sandboxed frame, with the MCP Apps
- * bridge answered here (see "MCP App cards" below).
+ * Cards the agent shows (coinfello_show_card) are CoinFello's MCP App cards,
+ * each in a sandboxed frame, with the MCP Apps bridge answered here (see "MCP
+ * App cards" below). On a Hermes that can post cards they appear in the chat,
+ * under the agent's reply (the coinfello-card transcript directive);
+ * otherwise at the top of the pane.
  *
  * All data flows through the plugin's Python backend at
  * /api/plugins/coinfello — this file never sees the session token.
@@ -34,6 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
   StatusDot,
+  TRANSCRIPT_DIRECTIVE_AREA,
   cn,
   host,
   useQuery,
@@ -150,6 +153,11 @@ const STYLES = `
 .cf-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
 .cf-confirm { border-color: color-mix(in srgb, var(--cf-accent) 45%, var(--ui-stroke-tertiary)); }
 .cf-confirm-title { font-size: 13px; font-weight: 600; }
+/* A card in the chat: the pane's root without the pane's layout (full height,
+   its own scroll, padding). Its width cap is set inline from the card width. */
+.cf.cf-inline { width: 100%; height: auto; overflow: visible; padding: 0; gap: 6px; }
+.cf-inline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 2px; }
+.cf-inline-head > .cf-section-aside { flex: none; white-space: nowrap; }
 
 .cf-section { display: flex; flex-direction: column; gap: 6px; }
 .cf-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 2px; }
@@ -2296,9 +2304,12 @@ function Settings({ ctx, status, accounts, refresh, onBack, onSignOut, message, 
 
 // -- MCP App cards: the host half of the MCP Apps bridge -------------------------
 //
-// The agent's coinfello_show_card stores a card record in the backend and
-// emits plugin.coinfello.card.shown. The pane fetches /cards/{id} (a ready
-// data: document with its CSP, the tool input and the raw tool result),
+// The agent's coinfello_show_card stores a card record in the backend. On
+// Hermes desktop the backend posts it into the chat as the coinfello-card
+// directive (attrs: the record id), which InlineCard draws in the transcript;
+// when Hermes cannot post it, the backend emits plugin.coinfello.card.shown
+// and the pane lists it instead. Either way the card fetches /cards/{id} (a
+// ready data: document with its CSP, the tool input and the raw tool result),
 // mounts it in a SandboxedFrame (allow-scripts only: opaque origin, no
 // storage, no popups) and answers the card's JSON-RPC.
 //
@@ -2547,6 +2558,56 @@ function createCardBridge({ card, post, rest, confirm, openExternal, onSize, con
     },
   }
 }
+
+// Cards in the chat. The backend posts the directive with the card record's
+// id as its only attribute, but a model can write the directive too, so the
+// attributes are untrusted: only a well-formed record id is ever fetched.
+const INLINE_CARD_DIRECTIVE = 'coinfello-card'
+// The card shell's own max-width; wider, the card's body background shows
+// beside it.
+const INLINE_CARD_MAX_WIDTH = 480
+const INLINE_CARD_ID_PATTERN = /^[0-9a-f]{32}$/
+
+/** The card record id a directive names, or null. */
+function inlineCardId(attrs) {
+  if (!attrs || typeof attrs !== 'object' || !Object.prototype.hasOwnProperty.call(attrs, 'id')) return null
+  return typeof attrs.id === 'string' && INLINE_CARD_ID_PATTERN.test(attrs.id) ? attrs.id : null
+}
+
+/**
+ * What an inline card shows for the /cards/{id} answer: 'ready' (mount it),
+ * 'signed_out', 'expired', 'unknown' (no longer in this Hermes), 'error' or
+ * 'unreachable' (ctx.rest threw: the plugin backend never answered). The
+ * backend names the kind of every error; only its card refusals are told
+ * apart by their text, because expiry is one of those refusals.
+ */
+function inlineCardState(response, thrown) {
+  if (thrown !== undefined && thrown !== null) return 'unreachable'
+  if (!response || typeof response !== 'object') return 'error'
+  if (response.ok === false) {
+    if (response.kind === 'signed_out') return 'signed_out'
+    if (response.kind === 'card') return /expired/i.test(String(response.error || '')) ? 'expired' : 'unknown'
+    return 'error'
+  }
+  return typeof response.src === 'string' && response.src !== '' ? 'ready' : 'error'
+}
+
+/**
+ * When a card was drawn, for its head: "Shown 14:05" today, "Shown Dec 10,
+ * 14:05" on another day (in `locale`, the person's own when omitted). A card
+ * carries no time of its own and history rows re-render after a reload, so
+ * this is what tells a person how old the figures are. '' without a time.
+ */
+function shownAtLabel(createdAtSeconds, now = Date.now(), locale) {
+  if (typeof createdAtSeconds !== 'number' || !Number.isFinite(createdAtSeconds) || createdAtSeconds <= 0) return ''
+  const shown = new Date(createdAtSeconds * 1000)
+  const today = new Date(now)
+  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(shown)
+  const sameDay =
+    shown.getFullYear() === today.getFullYear() && shown.getMonth() === today.getMonth() && shown.getDate() === today.getDate()
+  if (sameDay) return `Shown ${time}`
+  return `Shown ${new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(shown)}, ${time}`
+}
 /* card-bridge:end */
 
 const CARD_SHOWN_EVENT = 'plugin.coinfello.card.shown'
@@ -2792,6 +2853,93 @@ function Cards({ ctx }) {
     style: { gap: 14 },
     children: items.slice(0, 3).map((card) => jsx(CardSlot, { ctx, summary: card, onDismiss: dismiss }, card.id)),
   })
+}
+
+// A card in the chat: the transcript draws the coinfello-card directive here,
+// and this mounts the record it names through the same CardFrame as the pane.
+// Its row stays in the chat's history after the card expires or is deleted,
+// so every answer has a state. No close button: dismissing deletes the record
+// that history row points to. No refresh on mount either: reopening a chat
+// would make one server call per card in it.
+function InlineCard({ ctx, attrs }) {
+  const id = inlineCardId(attrs)
+  // The pane's colour choice (Settings > Appearance), plugin-scoped storage.
+  const [brand] = useState(() => ctx.storage.get('brandColors', false) === true)
+  // The pane's CardSlot key: outside the ['coinfello'] prefix, so the pane's
+  // refreshes never reload a mounted card.
+  const cardDoc = useQuery({
+    queryKey: ['coinfello-card', id],
+    queryFn: () => ctx.rest(`/cards/${id}?theme=${currentTheme()}`),
+    staleTime: Infinity,
+    enabled: id !== null,
+  })
+  if (id === null) return null
+
+  const data = cardDoc.data
+  const state = inlineCardState(data, cardDoc.error)
+  const loading = (data === undefined && !cardDoc.error) || (cardDoc.isFetching && state !== 'ready')
+  const ready = !loading && state === 'ready'
+  const title = (ready && data.title) || 'CoinFello card'
+  const shown = ready ? shownAtLabel(data.created_at) : ''
+
+  let body
+  if (loading) body = jsx('div', { className: 'cf-skeleton', role: 'status', 'aria-label': 'Loading card', style: { height: 120 } })
+  else if (ready) body = jsx(CardFrame, { ctx, card: data })
+  else {
+    body = jsx(InlineCardNotice, {
+      state,
+      detail: data && typeof data.error === 'string' ? data.error : '',
+      onRetry: () => cardDoc.refetch(),
+    })
+  }
+
+  return jsxs('div', {
+    className: cn('cf cf-inline', brand && 'is-brand'),
+    style: { maxWidth: INLINE_CARD_MAX_WIDTH },
+    children: [
+      jsxs('div', {
+        className: 'cf-inline-head',
+        children: [
+          jsx('span', { className: 'cf-card-title', title, children: title }),
+          shown ? jsx('span', { className: 'cf-section-aside', children: shown }) : null,
+        ],
+      }),
+      body,
+    ],
+  })
+}
+
+const INLINE_CARD_SIGN_IN_COMMAND = 'hermes auth add coinfello:coinfello'
+
+/** An inline card that cannot be drawn: why, and what the person can do. */
+function InlineCardNotice({ state, detail, onRetry }) {
+  const retry = jsx('div', { children: jsx(Button, { size: 'sm', variant: 'outline', onClick: onRetry, children: 'Try again' }) })
+  let children
+  if (state === 'expired') children = [jsx('div', { children: 'This card expired. Ask for it again.' })]
+  else if (state === 'unknown') children = [jsx('div', { children: 'This card is no longer in Hermes. Ask for it again.' })]
+  else if (state === 'signed_out') {
+    children = [
+      jsx('div', { children: 'Sign in to CoinFello to use this card. Run this in a terminal, then try again.' }),
+      jsxs('div', {
+        className: cn(row, 'rounded-md border border-(--ui-stroke-secondary) px-2 py-1.5'),
+        children: [
+          jsx('code', { className: 'min-w-0 flex-1 truncate font-mono text-[0.6875rem] select-all', children: INLINE_CARD_SIGN_IN_COMMAND }),
+          jsx(CopyButton, { text: INLINE_CARD_SIGN_IN_COMMAND, appearance: 'icon', label: 'Copy sign-in command' }),
+        ],
+      }),
+      // The answer is cached for the card's life: after signing in, this
+      // asks again instead of waiting for the chat to be reopened.
+      retry,
+    ]
+  } else if (state === 'unreachable') children = [jsx('div', { children: 'Could not reach CoinFello in Hermes.' }), retry]
+  else {
+    children = [
+      jsx('div', { children: 'Could not load this card.' }),
+      detail ? jsx('div', { className: 'cf-hint', children: detail }) : null,
+      retry,
+    ]
+  }
+  return jsx('div', { className: 'cf-card cf-stack', children })
 }
 
 // -- accounts, modes and phone wallets -----------------------------------------
@@ -3983,6 +4131,13 @@ export default {
       area: 'statusBar.right',
       order: 140,
       render: () => jsx(Chip, { ctx }),
+    })
+    // Cards the backend posts into the chat (ctx.post_card) carry this
+    // directive; Hermes draws a claimed one in the transcript, else its text.
+    ctx.register({
+      id: 'card-inline',
+      area: TRANSCRIPT_DIRECTIVE_AREA,
+      data: { name: INLINE_CARD_DIRECTIVE, render: (props) => jsx(InlineCard, { ctx, attrs: props.attrs }) },
     })
   },
 }

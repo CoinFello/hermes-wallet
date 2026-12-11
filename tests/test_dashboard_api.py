@@ -16,6 +16,7 @@ fastapi = pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+import coinfello_cards as cards  # noqa: E402
 import coinfello_core as core  # noqa: E402
 
 API_FILE = Path(__file__).resolve().parent.parent / "dashboard" / "plugin_api.py"
@@ -142,12 +143,12 @@ def test_send_amounts_over_http(client, mock_mcp, monkeypatch):
     assert mock_mcp.mock_state["tool_calls"][-1][1]["amount"] == "0.001"
 
     letters = client.post(f"{BASE}/send/prepare", json={**body, "amount": "abc"}).json()
-    assert letters == {"ok": False, "error": "Enter an amount like 0.001"}
+    assert letters == {"ok": False, "error": "Enter an amount like 0.001", "kind": "server"}
 
     # A server refusal the normalizer did not foresee: words, not the JSON.
     monkeypatch.setattr(core, "normalize_amount", lambda value: str(value))
     refused = client.post(f"{BASE}/send/prepare", json={**body, "amount": ".001"}).json()
-    assert refused == {"ok": False, "error": 'amount: A decimal number, e.g. "1.5"'}
+    assert refused == {"ok": False, "error": 'amount: A decimal number, e.g. "1.5"', "kind": "server"}
 
 
 def test_limit_routes_over_http(client, mock_mcp):
@@ -166,3 +167,23 @@ def test_limit_routes_over_http(client, mock_mcp):
 
     read_only = client.post(f"{BASE}/limit", json={"limit_usd": None})
     assert read_only.json()["access"] == "read_only"
+
+
+@pytest.mark.parametrize("raised, kind, error", [
+    (core.NotSignedIn("Run hermes auth add coinfello:coinfello."), "signed_out",
+     "Not signed in to CoinFello. Run hermes auth add coinfello:coinfello."),
+    (core.NeedsTradingAccess(), "read_only", "This session is read-only. Enable trading to send or swap."),
+    (cards.CardRefused("This card expired. Ask for it again."), "card", "This card expired. Ask for it again."),
+    (core.MCPError("the server did not answer"), "server", "the server did not answer"),
+    (KeyError("rows"), "server", "KeyError: 'rows'"),
+])
+def test_errors_name_their_kind(client, monkeypatch, raised, kind, error):
+    # The chat's card row picks its state from `kind`, never from the words.
+    def fail(card_id, theme=""):
+        raise raised
+
+    monkeypatch.setattr(cards, "card_document", fail)
+    out = client.get(f"{BASE}/cards/{'a' * 32}").json()
+    assert out["ok"] is False
+    assert out["kind"] == kind
+    assert out["error"] == error
