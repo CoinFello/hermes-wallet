@@ -28,3 +28,9 @@ def test_mcp_url_is_fixed():
     # The OAuth bearer only goes to the hosts plugin.yaml declares, so the
     # endpoint is not configurable (and no .env is read).
     assert coinfello_state.mcp_url() == "https://app.coinfello.com/api/mcp"
+
+
+def test_the_client_id_command_is_hermes_config_set():
+    # Every fallback names this one command: it runs in any shell, writes
+    # Hermes's own .env and replaces the line instead of appending another.
+    assert coinfello_state.CLIENT_ID_COMMAND == "hermes config set COINFELLO_OAUTH_CLIENT_ID coinfello-hermes"
