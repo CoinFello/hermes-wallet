@@ -21,6 +21,7 @@ from __future__ import annotations
 from conftest import bearer_transport
 import base64
 import json
+import logging
 import re
 import sys
 import time
@@ -309,7 +310,7 @@ def test_a_certain_refusal_uses_the_pane_and_the_model_gets_every_row(server, br
     ("consent_required", "card posting is not allowed for CoinFello yet; `hermes plugins enable coinfello` asks for it"),
     ("rate_limited", "too many cards in a minute"),
     ("no_conversation", "Hermes refused it: no_conversation"),
-    ("unsupported", "Hermes refused it: unsupported"),
+    ("unsupported", "this Hermes setup does not let plugins post cards in chat"),
     ("a_future_code", "Hermes refused it: a_future_code"),
 ])
 def test_the_pane_note_says_why_in_words(code, words):
@@ -367,6 +368,16 @@ def test_a_poster_that_raises_uses_the_pane(server, broadcasts, poster):
     assert broadcasts == [(cards.PLUGIN_ID, cards.CARD_SHOWN_EVENT, {"id": out["card_id"]})]
 
 
+def test_a_poster_that_raises_leaves_a_trace_without_the_card(server, caplog):
+    caplog.set_level(logging.DEBUG, logger="coinfello_cards")
+    _bind(raises=RuntimeError("Portfolio: $2,500.00 could not be posted"))
+    out = _ask()
+    assert out["pane_reason"] == "unsupported"
+    assert "RuntimeError" in caplog.text
+    # Only the exception's class: its message may echo the card.
+    assert "$2,500.00" not in caplog.text and "Portfolio" not in caplog.text
+
+
 def _post_text_case(body_length):
     # Lines of 99 characters, the last one shorter, so the cut has line
     # breaks to choose from. Heading plus blank line: 21 characters.
@@ -393,6 +404,30 @@ def test_the_posted_text_fits_hermes_limits():
 
     assert cards._post_text("Portfolio", "") == "CoinFello Portfolio"
     assert cards._post_text("Portfolio", "  \n ") == "CoinFello Portfolio"
+
+
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def test_the_posted_text_carries_no_control_characters(server):
+    # The TUI and CLI print the row's text: an escape sequence in a card's
+    # text must not reach the terminal. Line breaks and tabs stay.
+    text = "Price \x1b[31m$1.00\x1b[0m\r\nBell\x07\x00 Del\x7f\nTab\there"
+    assert cards._post_text("Quote", text) == (
+        "CoinFello Quote\n\nPrice  [31m$1.00 [0m \nBell   Del \nTab\there")
+    assert cards._post_text("Quote", "\x1b\x1b") == "CoinFello Quote"
+
+    poster = _bind(queued)
+    cards._post_inline({"id": "a" * 32, "title": "Quote"}, text)
+    [(card, _)] = poster.calls
+    assert CONTROL_CHARACTERS.search(card["text"]) is None
+    assert "\x1b" not in card["text"] and "\n" in card["text"] and "\t" in card["text"]
+
+    # Replaced before the cut: the limit still holds.
+    long = cards._post_text("Quote", "\x1b" * 5000)
+    assert long == "CoinFello Quote"
+    over = cards._post_text("Quote", ("\x1b[0m" + "x" * 95 + "\n") * 40)
+    assert len(over) <= cards.POST_TEXT_MAX and CONTROL_CHARACTERS.search(over) is None
 
 
 def test_the_post_matches_hermes_grammar(server):
@@ -451,6 +486,35 @@ def test_the_pane_lists_only_the_cards_it_draws(server):
     assert cards.get_card("c" * 32)["placement"] == "chat"
 
 
+def test_the_card_cap_trims_the_pane_and_leaves_chat_cards_to_expire(server, tmp_path):
+    # A chat card is what a row in the chat draws: trimming it by count would
+    # turn a quote still on screen into "no longer in Hermes".
+    now = time.time()
+
+    def record(card_id, age, **placement):
+        cards.save_card({
+            "id": card_id, "card": "portfolio", "title": "Portfolio", "uri": cards.CARDS["portfolio"].uri,
+            "tool": "show_portfolio_card", "args": {}, "result": {}, "session_id": "", "intents": {},
+            "created_at": now - age, **placement,
+        })
+
+    chat = "c" * 32
+    record(chat, 1000, placement="chat")
+    record("d" * 32, 999)  # no placement: written before cards could go into the chat
+    pane = [f"{index:032x}" for index in range(cards.MAX_CARDS + 5)]
+    for age, card_id in enumerate(reversed(pane)):
+        record(card_id, age, placement="pane")
+
+    listed = cards.list_cards()
+    assert [card["id"] for card in listed] == list(reversed(pane))[:cards.MAX_CARDS]
+    assert cards.get_card(chat)["placement"] == "chat"
+    assert (tmp_path / "cards" / f"{chat}.json").exists()
+    with pytest.raises(cards.CardRefused, match="Unknown card"):
+        cards.get_card("d" * 32)
+    with pytest.raises(cards.CardRefused, match="Unknown card"):
+        cards.get_card(pane[0])
+
+
 def test_posting_carries_no_money_path(server):
     _prepare_bridge()
     poster = _bind(queued)
@@ -459,8 +523,12 @@ def test_posting_carries_no_money_path(server):
     assert out["placement"] == "chat"
     assert cards.get_card(card_id)["intents"][INTENT]["summary"]["bridges"] == ["layerswap"]
     [(card, _)] = poster.calls
+    # The card's own text names its intent, as the server writes it; the
+    # row's id and directive never do.
+    assert f"intent {INTENT}" in card["text"]
+    assert INTENT not in json.dumps({key: value for key, value in card.items() if key != "text"})
     posted = json.dumps(card)
-    for leaked in (INTENT, "intents", "summary", "confirm", "layerswap", "expires_at", "tok-live"):
+    for leaked in ("intents", "summary", "confirm", "layerswap", "expires_at", "tok-live"):
         assert leaked not in posted
     # Nothing in the chat's row can run the trade: only the confirmation
     # card_call hands out does, once.

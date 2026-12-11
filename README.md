@@ -107,8 +107,8 @@ Screenshots use demo data.
   tabs; **Activity** lists every transaction, failed ones included.
 - **Settings**: the agent's daily spending limit, your account and sign-out,
   and appearance.
-- **Cards** the agent shows appear in the chat. One Hermes could not post
-  there appears at the top of the pane instead (see below).
+- **Cards** the agent shows appear in the chat. If Hermes cannot post a
+  card in the chat, it appears at the top of the pane instead (see below).
 - Statusbar connection chip.
 
 ## Install
@@ -451,10 +451,11 @@ override it with the plugin setting `walletconnect_project_id`.
 - Cards in the chat: Hermes saves each posted card's text (its title and the
   same text the agent already got as the tool result) in the chat's history.
   The model never sees that text; it sees only that CoinFello posted a card.
-  The row carries nothing but the card record's id: the record, with any
-  quote the card can confirm, stays in `<hermes home>/coinfello/cards/`
-  (0600) for 24 hours, and a Confirm still runs only from the card's own
-  confirmation.
+  The row's directive carries only the card record's id. Its text is the
+  card's text (for a quote, its figures and intent id), which cannot run
+  anything: a Confirm still needs the card's own confirmation. The record,
+  with any quote the card can confirm, stays in
+  `<hermes home>/coinfello/cards/` (0600) for 24 hours.
 - Phone wallets: CoinFello never holds their keys; the phone signs and sends
   every transaction. The WalletConnect session keys (which let this Hermes
   ask the phone to sign) are stored only in the plugin's private state

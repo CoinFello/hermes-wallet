@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import html as html_lib
 import json
+import logging
 import os
 import re
 import secrets
@@ -42,6 +43,8 @@ except ImportError:  # pragma: no cover
     import coinfello_earn as earn  # type: ignore[no-redef]
     import coinfello_trades as trades  # type: ignore[no-redef]
 
+log = logging.getLogger(__name__)
+
 PLUGIN_ID = "coinfello"
 CARD_SHOWN_EVENT = "card.shown"
 CARD_URI_PREFIX = "ui://coinfello/"
@@ -54,7 +57,8 @@ HTML_TTL_SECONDS = 10 * 60
 CONFIRM_TTL_SECONDS = 120
 #: Relayed calls per card per minute (the pane enforces the same).
 CALLS_PER_MINUTE = 30
-#: Records kept on disk; the oldest go first.
+#: Pane cards kept; the oldest go first. Chat cards leave only by TTL: each
+#: is what a row in the chat draws.
 MAX_CARDS = 50
 #: The transcript directive the desktop half claims; its only attribute is
 #: the card record's id.
@@ -149,6 +153,9 @@ _ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$")
 _HEAD_RE = re.compile(r"^\s*(?:<!doctype[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>", re.I)
 _HTML_TAG_RE = re.compile(r"<html\b[^>]*>", re.I)
 _THEME_ATTR_RE = re.compile(r"\sdata-theme\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+# C0 controls but line break and tab, and DEL: the TUI and CLI print a
+# posted card's text, so an escape sequence in it would reach the terminal.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 CHAT_NOTE = (
     "The card is posted in this chat and appears right after your reply "
@@ -179,6 +186,7 @@ PANE_REASONS = {
         "`hermes plugins enable coinfello` asks for it"
     ),
     "rate_limited": "too many cards in a minute",
+    "unsupported": "this Hermes setup does not let plugins post cards in chat",
 }
 NO_CARD_NOTE = (
     "No card can be shown on this surface ({surface}): `text` is the whole "
@@ -348,7 +356,8 @@ def _prune() -> None:
         _load_disk()
         for card_id in [k for k, v in _cards.items() if _expired(v)]:
             _delete(card_id)
-        extra = sorted(_cards.values(), key=lambda r: r.get("created_at") or 0)[:-MAX_CARDS]
+        pane = [record for record in _cards.values() if record.get("placement") != "chat"]
+        extra = sorted(pane, key=lambda r: r.get("created_at") or 0)[:-MAX_CARDS]
         for record in extra:
             _delete(record["id"])
 
@@ -477,10 +486,10 @@ def card_names() -> list[str]:
 
 def _post_text(title: str, text: str) -> str:
     """What the chat shows where the card is not drawn (TUI, CLI, or the
-    desktop half off): the title, a blank line and the card's text, cut at a
-    line break to fit Hermes's limit."""
+    desktop half off): the title, a blank line and the card's text without
+    control characters, cut at a line break to fit Hermes's limit."""
     heading = f"CoinFello {title}".strip()
-    body = (text or "").strip()
+    body = _CONTROL_RE.sub(" ", text or "").strip()
     full = f"{heading}\n\n{body}" if body else heading
     if len(full) <= POST_TEXT_MAX:
         return full
@@ -511,7 +520,9 @@ def _post_inline(record: dict, text: str) -> dict:
     }
     try:
         answer = _poster(card)
-    except Exception:
+    except Exception as exc:
+        # The class only: Hermes's message may quote the card's text.
+        log.debug("post_card raised %s; the card goes to the pane", type(exc).__name__)
         return {"ok": False, "error": "unsupported"}
     return answer if isinstance(answer, dict) else {"ok": False, "error": "unsupported"}
 

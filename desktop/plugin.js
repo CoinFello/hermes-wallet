@@ -2919,7 +2919,7 @@ function InlineCardNotice({ state, detail, onRetry }) {
   else if (state === 'unknown') children = [jsx('div', { children: 'This card is no longer in Hermes. Ask for it again.' })]
   else if (state === 'signed_out') {
     children = [
-      jsx('div', { children: 'Sign in to CoinFello to use this card.' }),
+      jsx('div', { children: 'Sign in to CoinFello to use this card. Run this in a terminal, then try again.' }),
       jsxs('div', {
         className: cn(row, 'rounded-md border border-(--ui-stroke-secondary) px-2 py-1.5'),
         children: [

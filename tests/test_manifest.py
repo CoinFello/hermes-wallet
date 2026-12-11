@@ -5,7 +5,8 @@ The contract under test:
     (ctx.post_card), which Hermes grants at an interactive consent;
   - the plugin still loads on Hermes 0.23.0: without the capability or the
     API, cards stay in the pane;
-  - both files carry the same version, from the release that added card posting;
+  - both files and the plugin's MCP client info carry the same version, from
+    the release that added card posting;
   - the sign-in block is unchanged.
 """
 
@@ -13,6 +14,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import coinfello_mcp
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,6 +70,8 @@ def test_the_manifest_declares_card_posting():
     version = _scalar(manifest, "version")
     pyproject = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.M).group(1)
     assert pyproject == version
+    # The server sees this one in clientInfo and the User-Agent.
+    assert coinfello_mcp.CLIENT_INFO["version"] == version
     assert _version(version) >= (0, 5, 0)
 
     assert _block(manifest, "oauth") == OAUTH_BLOCK

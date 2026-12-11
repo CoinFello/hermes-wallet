@@ -4,7 +4,8 @@ Runs tests/card_bridge.test.mjs under node (skipped when node is missing), and
 checks that desktop/plugin.js and coinfello_cards.py allow the same tools per
 card: the allowlist is enforced in both places, so the two copies must agree.
 Cards posted into the chat must use the directive name the desktop half claims,
-and mount through the same sandboxed card frame as the pane.
+and mount through the same sandboxed card frame as the pane; the chat tells an
+expired card from an unknown one by the words the backend refuses it with.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -80,7 +82,7 @@ def test_the_inline_directive_name_matches_the_backend():
 
 
 def _function_source(source: str, name: str) -> str:
-    start = source.index(f"function {name}({{")
+    start = source.index(f"function {name}(")
     end = source.find("\nfunction ", start + 1)
     return source[start:] if end == -1 else source[start:end]
 
@@ -92,6 +94,8 @@ def test_inline_cards_mount_through_the_card_frame():
     inline = _function_source(source, "InlineCard")
     assert "jsx(CardFrame, {" in inline
     assert "SandboxedFrame" not in inline
+    # The cap fitCard is tested with is the one the chat's card is held to.
+    assert re.search(r"\bmaxWidth: INLINE_CARD_MAX_WIDTH\b", inline)
 
     # One frame mounts card documents, and it is the pane's: allow-scripts only.
     frames = re.findall(r"jsx\(SandboxedFrame, \{(.*?)\n\s*\}\)", source, re.S)
@@ -100,3 +104,31 @@ def test_inline_cards_mount_through_the_card_frame():
     assert len(card_frames) == 1
     assert "sandbox: 'allow-scripts'," in card_frames[0]
     assert sorted(set(re.findall(r"sandbox: '([^']*)'", source))) == ["allow-scripts", "allow-scripts allow-forms"]
+
+
+def _expired_pattern(source: str) -> re.Pattern:
+    """The regex ``inlineCardState`` tells an expired card refusal apart with."""
+    state = _function_source(source, "inlineCardState")
+    found = re.search(r"response\.kind === 'card'\) return /([^/]+)/([a-z]*)\.test\(", state)
+    assert found, "inlineCardState no longer reads the card refusal's text"
+    pattern, flags = found.groups()
+    assert set(flags) <= {"i"}
+    return re.compile(pattern, re.I if "i" in flags else 0)
+
+
+def test_the_backends_expired_refusal_reads_as_expired_in_the_chat(monkeypatch, tmp_path):
+    # The chat tells an expired card from an unknown one by the refusal's
+    # words: rewording the backend's message must not turn one into the other.
+    cards.reset_for_tests()
+    monkeypatch.setattr(cards, "cards_dir", lambda: tmp_path / "cards")
+    card_id = "a" * 32
+    cards.save_card({"id": card_id, "created_at": time.time() - cards.CARD_TTL_SECONDS - 1})
+    with pytest.raises(cards.CardRefused) as expired:
+        cards.get_card(card_id)
+    with pytest.raises(cards.CardRefused) as unknown:
+        cards.get_card(card_id)  # gone once it expired
+    cards.reset_for_tests()
+
+    pattern = _expired_pattern(PLUGIN_JS.read_text(encoding="utf-8"))
+    assert pattern.search(str(expired.value)), str(expired.value)
+    assert not pattern.search(str(unknown.value)), str(unknown.value)
