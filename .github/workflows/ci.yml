@@ -27,4 +27,4 @@ jobs:
       - uses: astral-sh/setup-uv@v5
 
       - name: Tests (Python, plus the card bridge and pane lint through Node)
-        run: uv run --python 3.12 --with pytest --with segno --with fastapi --with pydantic --with httpx python -m pytest -q -p no:cacheprovider
+        run: uv run --python 3.12 --with pytest --with segno --with fastapi --with pydantic --with httpx --with 'cryptography>=42,<52' --with 'websockets>=13,<17' python -m pytest -q -p no:cacheprovider

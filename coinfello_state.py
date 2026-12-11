@@ -110,10 +110,66 @@ def clear_state() -> dict:
             "pending_limit_change_id": "",
             "pending_limit_change_url": "",
             "pending_limit_requested": None,
+            "active_account": "",
+            "pending_mode_change": None,
             "last_wallet_address": hint_wallet,
             "last_signed_in_as": hint_email,
         }
     )
+
+
+
+# -- secrets (WalletConnect sessions) ------------------------------------------
+# The WalletConnect client state holds each session's symmetric key and the
+# relay identity key. It lives under its own key in Hermes's plugin state
+# (written 0600 by Hermes), never in the pane-visible session cache above;
+# outside Hermes, in its own 0600 file.
+
+_WC_KEY = "walletconnect"
+WC_FALLBACK_FILE = Path(__file__).resolve().parent / ".coinfello-walletconnect.json"
+
+
+def load_walletconnect_state() -> dict | None:
+    store = _plugin_state()
+    if store is not None:
+        try:
+            value = store.get(_WC_KEY, None)
+            return dict(value) if isinstance(value, dict) else None
+        except Exception:
+            return None
+    try:
+        data = json.loads(WC_FALLBACK_FILE.read_text())
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def save_walletconnect_state(value: dict) -> None:
+    store = _plugin_state()
+    if store is not None:
+        try:
+            store.set(_WC_KEY, value)
+            return
+        except Exception:
+            pass  # fall through to the private file below
+    _write_private(WC_FALLBACK_FILE, json.dumps(value))
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` readable by this user only (0600), atomically."""
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def forget_account_hint() -> dict:

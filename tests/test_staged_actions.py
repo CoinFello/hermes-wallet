@@ -141,7 +141,7 @@ def test_a_staged_intent_is_escalated_with_the_server_summary(server):
     spend = trades.approval_directive("coinfello_execute", {"intent_id": STAGED_SPEND})
     assert spend["action"] == "approve"
     assert spend["message"] == (
-        "CoinFello, from your automation wallet: Stake 0.5 ETH on Lido (Ethereum). "
+        "CoinFello, from your CoinFello Wallet via Privy: Stake 0.5 ETH on Lido (Ethereum). "
         "Staged by Fello (enter_staking_yield). Spends ~$1,234.56, charged to the daily limit."
     )
     assert spend["rule_key"] == f"coinfello_execute:{STAGED_SPEND}"

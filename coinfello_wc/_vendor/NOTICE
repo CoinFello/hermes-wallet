@@ -1,0 +1,30 @@
+walletconnect (vendored)
+========================
+
+This directory contains an unmodified-in-behaviour copy of the `walletconnect`
+Python package from ApeWorX's walletconnect-py:
+
+  Upstream:  https://github.com/ApeWorX/walletconnect-py
+  Commit:    b81f7c3ac (b81f7c3 "refactor: move package to src/ layout (#32)")
+  Path:      src/walletconnect/
+  License:   Apache License 2.0 (see LICENSE in this directory)
+  Copyright: ApeWorX Ltd.
+
+It is vendored because no usable release is published (the 0.1.0a0 package on
+PyPI is an empty pre-v2 skeleton).
+
+Modifications made for vendoring (Apache-2.0 section 4(b)):
+  - absolute `from walletconnect...` imports rewritten as relative imports so
+    the package loads as `coinfello_wc._vendor.walletconnect` inside the
+    Hermes plugin package;
+  - `__init__.py` reads `__version__` from the vendored `version.py` instead
+    of `importlib.metadata` (the package is not installed as a distribution);
+  - `__pycache__` and the egg-info were not copied.
+
+No protocol, crypto or relay code was changed. Its runtime dependencies are
+declared in the plugin's pyproject.toml: pydantic>=2.6,<3, cryptography>=42,<47,
+websockets>=13,<16 (segno, already a plugin dependency, for qr.py).
+
+To update: copy src/walletconnect/ from a newer upstream commit, re-apply the
+import rewrite, update the commit above, and run the plugin's
+tests/test_walletconnect_manager.py.

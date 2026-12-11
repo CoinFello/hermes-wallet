@@ -247,18 +247,35 @@ def describe(summary: dict) -> str:
 
 # -- prepare / execute --------------------------------------------------------
 
-def _prepared(result: Any) -> dict:
-    if not isinstance(result, dict) or not result.get("intentId"):
-        raise RuntimeError(core._text(result))
-    summary = result.get("summary") or {}
-    remember_intent(result["intentId"], summary, result.get("expiresInSeconds"))
-    return {
-        "ok": True,
-        "intent_id": result["intentId"],
-        "expires_in_seconds": result.get("expiresInSeconds"),
-        "summary": summary,
-        "description": describe(summary),
-    }
+def _prepared(result: Any, account: str | None = None) -> dict:
+    prepared = core.prepared_intent(result, account)
+    summary = prepared.get("summary") or {}
+    remember_intent(prepared["intent_id"], _with_phone(summary, prepared), prepared.get("expires_in_seconds"))
+    return _for_agent(prepared, summary)
+
+
+def _with_phone(summary: dict, prepared: dict) -> dict:
+    """The cached summary, plus what the approval prompt must say about a
+    phone wallet (the server's own description and the phone count)."""
+    if prepared.get("signing") != "external":
+        return summary
+    return {**summary, "_phone": {
+        "wallet_name": prepared.get("wallet_name"), "account": prepared.get("account"),
+        "count": prepared.get("transaction_count"), "note": prepared.get("phone_note"),
+        "description": prepared.get("server_description") or "",
+    }}
+
+
+def _for_agent(prepared: dict, summary: dict) -> dict:
+    out = {**prepared, "description": prepared.get("server_description") or describe(summary)}
+    out.pop("server_description", None)
+    if prepared.get("signing") == "external":
+        out["next"] = (
+            "This is a phone wallet: show the human the description, then call "
+            "coinfello_execute. Hermes asks them to approve, and then their phone asks "
+            "them to confirm each transaction (" + str(prepared.get("phone_note") or "") + ")."
+        )
+    return out
 
 
 def prepare_swap(args: dict) -> dict:
@@ -282,17 +299,19 @@ def prepare_swap(args: dict) -> dict:
         payload["to_chain_id"] = int(args["to_chain_id"])
     if args.get("slippage") is not None:
         payload["slippage"] = float(args["slippage"])
-    return _prepared(core.trading_call("prepare_swap", payload))
+    payload = core._accounts().with_account("prepare_swap", payload, args.get("account"))
+    return _prepared(core.trading_call("prepare_swap", payload), payload.get("account"))
 
 
 def prepare_send(args: dict) -> dict:
     prepared = core.prepare_send(
         args.get("chain_id"), str(args.get("token") or ""),
         str(args.get("amount") or ""), str(args.get("recipient") or ""),
+        account=args.get("account") or None,
     )
     summary = prepared.get("summary") or {}
-    remember_intent(prepared["intent_id"], summary, prepared.get("expires_in_seconds"))
-    return {**prepared, "description": describe(summary)}
+    remember_intent(prepared["intent_id"], _with_phone(summary, prepared), prepared.get("expires_in_seconds"))
+    return _for_agent(prepared, summary)
 
 
 def execute(intent_id: str) -> dict:
@@ -303,6 +322,8 @@ def execute(intent_id: str) -> dict:
         # The hook refuses this before we get here; belt and braces.
         raise ValueError("Unknown or expired intent: prepare it again.")
     forget_intent(intent_id)
+    if summary.get("_phone"):
+        return _execute_on_phone(intent_id, summary)
     result = core.execute_intent(intent_id)
     result["summary"] = describe(summary)
     if summary.get("kind") == "turn":
@@ -329,7 +350,50 @@ def execute(intent_id: str) -> dict:
     return result
 
 
+def _execute_on_phone(intent_id: str, summary: dict) -> dict:
+    """Send a phone wallet's transactions (the human approved in Hermes; the
+    phone asks again for each one) and record them with CoinFello."""
+    accounts = core._accounts()
+    surface = _surface()
+    if surface == "cron":
+        raise RuntimeError(
+            "A phone wallet needs a person to confirm each transaction on their phone, "
+            "so it cannot trade from a scheduled run. Nothing was sent."
+        )
+    job = accounts.start_external(intent_id, wait=True)
+    result = {
+        "ok": job["ok"], "kind": "phone", "status": job["status"],
+        "wallet_name": job["wallet_name"], "account": job["account"],
+        "transaction_hashes": job["transaction_hashes"], "explorer_urls": job["explorer_urls"],
+        "transaction_hash": (job["transaction_hashes"] or [None])[-1],
+        "sent": job["sent"], "not_sent": job["not_sent"], "recorded": job["recorded"],
+        "summary": describe(summary), "user_message": job["user_message"],
+    }
+    if job["record_error"]:
+        result["record_error"] = job["record_error"]
+    result["next"] = (
+        "Send user_message to the human exactly as written. "
+        + ("Do not retry: anything already sent is on-chain; a new trade needs a new prepare and "
+           "their approval." if not job["ok"] else
+           "For a bridge, follow up with coinfello_transfer_status on the last hash.")
+    )
+    return result
+
+
+def _surface() -> str:
+    try:
+        from . import coinfello_cards as cards
+    except ImportError:  # pragma: no cover
+        import coinfello_cards as cards  # type: ignore[no-redef]
+    return cards.session_surface()
+
+
 # -- the approval hook --------------------------------------------------------
+
+def _short(address: Any) -> str:
+    address = str(address or "")
+    return f"{address[:6]}…{address[-4:]}" if len(address) > 14 else address
+
 
 def approval_directive(tool_name: str, args: dict | None) -> dict | None:
     """``pre_tool_call`` directive for the tools that move funds."""
@@ -359,10 +423,19 @@ def approval_directive(tool_name: str, args: dict | None) -> dict | None:
                     "Fello to stage it with an explicit token amount."
                 ),
             }
+        phone = summary.get("_phone")
+        if phone:
+            text = phone.get("description") or describe(summary)
+            who = f"{phone.get('wallet_name') or 'your phone wallet'} ({_short(phone.get('account'))})"
+            return {
+                "action": "approve",
+                "message": f"CoinFello, ON-CHAIN from {who}: {text.rstrip('.')}. {phone.get('note') or ''}".strip(),
+                "rule_key": f"coinfello_execute:{intent_id}",
+            }
         where = (
-            "CoinFello, from your automation wallet: "
+            "CoinFello, from your CoinFello Wallet via Privy: "
             if summary.get("kind") == "turn"
-            else "CoinFello, ON-CHAIN from your automation wallet: "
+            else "CoinFello, ON-CHAIN from your CoinFello Wallet via Privy: "
         )
         return {
             "action": "approve",
@@ -381,7 +454,7 @@ def approval_directive(tool_name: str, args: dict | None) -> dict | None:
             "action": "approve",
             "message": (
                 "Send this to Fello, CoinFello's agent, which can act ON-CHAIN "
-                f"from your automation wallet without asking again: \"{shown}\""
+                f"from your CoinFello Wallet via Privy without asking again: \"{shown}\""
             ),
             "rule_key": f"coinfello_chat:{digest}",
         }
@@ -462,7 +535,7 @@ def _lifi_status(tx_hash: str) -> dict:
         raise RuntimeError(f"LI.FI status read failed: HTTP {exc.code}") from exc
     wallet = (core.load_state().get("wallet_address") or "").lower()
     if wallet and str(data.get("fromAddress") or "").lower() not in ("", wallet):
-        raise ValueError("That transfer was not sent from this CoinFello automation wallet.")
+        raise ValueError("That transfer was not sent from this CoinFello Wallet via Privy.")
     outcome = outcome_of(data.get("status"), data.get("substatus"))
     requested = ((data.get("quote") or {}).get("action") or {}).get("toToken") or {}
     received = _leg(data.get("receiving")) if outcome != "pending" else None

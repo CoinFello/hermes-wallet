@@ -1,14 +1,22 @@
 [project]
 name = "hermes-coinfello"
-version = "0.3.4"
+version = "0.4.0"
 description = "Hermes Wallet by CoinFello: a CoinFello wallet, the Fello DeFi agent and a wallet pane for Hermes Agent"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "CoinFello" }]
 # Installed by Hermes's plugin admission (`hermes plugins enable coinfello`),
-# never by hand. segno renders the pane's funding QR code; pure Python.
-dependencies = ["segno>=1.6,<2"]
+# never by hand. segno renders the pane's funding and WalletConnect QR codes
+# (pure Python). pydantic, cryptography and websockets are the runtime deps of
+# the vendored WalletConnect client (coinfello_wc/_vendor, ApeWorX
+# walletconnect-py, Apache-2.0; see its NOTICE).
+dependencies = [
+    "segno>=1.6,<2",
+    "pydantic>=2.6,<3",
+    "cryptography>=42,<52",
+    "websockets>=13,<17",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

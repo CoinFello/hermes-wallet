@@ -522,7 +522,7 @@ def test_a_deposit_drawn_on_the_yield_card_runs_only_through_the_confirm_sheet(e
 
     preview = cards.card_call(card_id, "execute_intent", {"intent_id": EARN_INTENT})["confirm"]
     assert "execute_intent" not in [name for name, _ in _calls(earn_flow)]
-    assert preview["description"] == "Run this earn deposit from your automations wallet, exactly as prepared."
+    assert preview["description"] == "Run this earn deposit from your CoinFello Wallet via Privy, exactly as prepared."
     assert ["Name", "Aave v3 USDC"] in preview["rows"]
     out = cards.card_execute(card_id, preview["confirm_id"])
     assert out["tool"] == "execute_intent"

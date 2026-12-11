@@ -3,7 +3,7 @@
  *
  * Sign-in is browser-first: one approval on app.coinfello.com, no email code
  * to relay (servers that predate it fall back to the email-code flow). Once
- * signed in, the pane is the minimal portfolio: the automations wallet with
+ * signed in, the pane is the minimal portfolio: the active wallet with
  * copy + QR for funding, the total with its 24h move, and balances grouped
  * per network — the same rules as the CoinFello Portfolio view, applied in
  * the plugin backend (coinfello_portfolio.py). Deeper views open in
@@ -109,7 +109,7 @@ const STYLES = `
   border-radius: var(--cf-radius); padding: 14px; }
 .cf-hero { position: relative; overflow: hidden;
   background-image: radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--cf-accent) 9%, transparent), transparent 58%); }
-.cf-eyebrow { white-space: nowrap; font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
+.cf-eyebrow { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--ui-text-tertiary); }
 .cf-hero-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .cf-chip { white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border: 0; border-radius: 999px;
   background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); font-family: var(--font-mono); font-size: 11.5px; cursor: pointer; }
@@ -271,6 +271,65 @@ const STYLES = `
 .cf-stack { display: flex; flex-direction: column; gap: 10px; }
 .cf-ok { font-size: 12px; color: var(--ui-green); }
 .cf-err { font-size: 12px; color: var(--ui-red); }
+
+/* Accounts: header picker, wallet rows, mode badge, phone progress. */
+.cf-acct { position: relative; }
+.cf-acct-btn { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--ui-stroke-tertiary); background: var(--ui-widget-surface-background); color: var(--ui-text-primary); text-align: left; }
+.cf-acct-btn:hover { background: var(--chrome-action-hover); }
+.cf-acct-btn:focus-visible, .cf-acct-item:focus-visible, .cf-wallet-row:focus-visible, .cf-option:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cf-accent) 70%, var(--ui-text-primary)); outline-offset: 1px; }
+.cf-acct-text { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+.cf-acct-label { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-acct-sub { font-size: 11px; color: var(--ui-text-tertiary); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-acct-glyph { position: relative; display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%;
+  background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
+.cf-acct-glyph.is-privy { background: color-mix(in srgb, var(--cf-brand) 80%, transparent); color: var(--cf-brand-ink); }
+.cf-acct-glyph.is-phone { background: color-mix(in srgb, var(--cf-violet) 22%, var(--ui-bg-quaternary)); color: var(--ui-text-primary); }
+.cf-acct-off { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--cf-warn);
+  box-shadow: 0 0 0 2px var(--ui-widget-surface-background); }
+.cf-acct-menu { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); display: flex; flex-direction: column; padding: 4px;
+  border-radius: 10px; border: 1px solid var(--ui-stroke-tertiary); background: var(--ui-widget-surface-background, var(--popover));
+  box-shadow: 0 8px 24px color-mix(in srgb, black 28%, transparent); }
+.cf-acct-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; cursor: pointer;
+  background: transparent; color: var(--ui-text-primary); text-align: left; font-size: 12.5px; }
+.cf-acct-item:hover:not(:disabled) { background: var(--chrome-action-hover); }
+.cf-acct-item:disabled { cursor: not-allowed; color: var(--ui-text-tertiary); }
+.cf-acct-item.is-plain { gap: 8px; color: var(--ui-text-secondary); }
+.cf-acct-check { width: 14px; flex: none; color: var(--cf-accent); }
+.cf-acct-menu .cf-acct-label { white-space: normal; }
+.cf-acct-sep { height: 1px; margin: 4px 6px; background: var(--ui-stroke-tertiary); }
+.cf-badge { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; }
+.cf-badge.is-manual { background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
+.cf-badge.is-auto { background: color-mix(in srgb, var(--cf-accent) 22%, transparent); color: var(--ui-text-primary); }
+.cf-wallet-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 0; border: 0; background: transparent;
+  color: inherit; text-align: left; }
+.cf-wallet-row.is-link { cursor: pointer; border-radius: 8px; }
+.cf-wallet-row.is-link:hover { background: var(--chrome-action-hover); }
+.cf-rows > .cf-wallet-row + .cf-wallet-row { border-top: 1px solid var(--ui-stroke-tertiary); }
+.cf-link:disabled { cursor: not-allowed; color: var(--ui-text-tertiary); border-style: dashed; }
+.cf-link:disabled:hover { background: transparent; }
+.cf-radio.is-disabled { cursor: not-allowed; opacity: .6; }
+.cf-radio.is-disabled:hover { background: transparent; }
+.cf-radio.is-disabled input { cursor: not-allowed; }
+.cf-radios:disabled .cf-radio { cursor: default; }
+.cf-why { color: var(--ui-text-secondary); }
+.cf-option { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 11px; border-radius: 10px; cursor: pointer; text-align: left;
+  border: 1px solid var(--ui-stroke-tertiary); background: transparent; color: var(--ui-text-primary); }
+.cf-option:hover:not(:disabled) { background: var(--chrome-action-hover); }
+.cf-option:disabled { cursor: not-allowed; opacity: .55; }
+.cf-phone-head { display: flex; align-items: center; gap: 10px; }
+.cf-phone-wait { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ui-text-secondary); }
+.cf-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.cf-step { display: flex; align-items: center; gap: 9px; padding: 6px 4px; border-radius: 8px; }
+.cf-step.is-live { background: color-mix(in srgb, var(--cf-accent) 8%, transparent); }
+.cf-step-mark { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 50%; font-size: 11px;
+  background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
+.cf-step.is-done .cf-step-mark { background: color-mix(in srgb, var(--ui-green) 18%, transparent); color: var(--ui-green); }
+.cf-step.is-bad .cf-step-mark { background: color-mix(in srgb, var(--ui-red) 16%, transparent); color: var(--ui-red); }
+.cf-step.is-skipped { opacity: .6; }
+.cf-step-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.cf-step-title { font-size: 12.5px; font-weight: 500; }
 
 @keyframes cf-pulse { 0%, 100% { opacity: .55 } 50% { opacity: 1 } }
 .cf-skeleton { border-radius: 8px; background: var(--ui-bg-quaternary); animation: cf-pulse 1.4s ease-in-out infinite; }
@@ -449,7 +508,7 @@ function ViewLinks({ ctx, portfolio }) {
   })
 }
 
-function Hero({ ctx, onSend, onSwap, onEarn }) {
+function Hero({ ctx, account, onSend, onSwap, onEarn }) {
   const [showQr, setShowQr] = useState(false)
   const wallet = useWallet(ctx)
   const portfolio = usePortfolio(ctx)
@@ -486,7 +545,7 @@ function Hero({ ctx, onSend, onSwap, onEarn }) {
       jsxs('div', {
         className: 'cf-hero-top',
         children: [
-          jsx('span', { className: 'cf-eyebrow', children: 'Automations wallet' }),
+          jsx('span', { className: 'cf-eyebrow', title: w ? w.label : undefined, children: isPhone(account) ? accountLabel(account) : (w && w.label) || PRIVY_LABEL }),
           w
             ? jsxs('div', {
                 className: 'flex items-center gap-0.5',
@@ -509,15 +568,15 @@ function Hero({ ctx, onSend, onSwap, onEarn }) {
             label: 'Send',
             primary: true,
             disabled: !(p && p.can_send),
-            title: p && p.can_send ? undefined : blockedReason(p, 'Sending'),
+            title: p && p.can_send ? undefined : (p && p.trade_unavailable_reason) || blockedReason(p, 'Sending'),
             onClick: () => onSend(p),
           }),
           jsx(ActionButton, {
             icon: 'arrow-swap',
             label: 'Swap',
             disabled: !(p && p.can_swap),
-            title: p && p.can_swap ? undefined : blockedReason(p, 'Swapping'),
-            onClick: onSwap,
+            title: p && p.can_swap ? undefined : (p && p.trade_unavailable_reason) || blockedReason(p, 'Swapping'),
+            onClick: () => onSwap(p),
           }),
           earn ? jsx(ActionButton, { icon: 'graph-line', label: 'Earn', onClick: onEarn }) : null,
           jsx(ActionButton, {
@@ -530,7 +589,7 @@ function Hero({ ctx, onSend, onSwap, onEarn }) {
         ],
       }),
       p ? jsx(ViewLinks, { ctx, portfolio: p }) : null,
-      p && p.earn_supported === false
+      p && p.earn_supported === false && p.account_kind !== 'walletconnect'
         ? jsx('div', {
             className: 'cf-hint',
             style: { marginTop: 10 },
@@ -1114,8 +1173,10 @@ function Countdown({ seconds, onExpired }) {
   return jsx('span', { children: `${left}s` })
 }
 
-function SendFlow({ ctx, portfolio, onClose }) {
+function SendFlow({ ctx, portfolio, account, onClose }) {
   const queryClient = useQueryClient()
+  const phone = isPhone(account)
+  const [job, setJob] = useState(null)
   const tokens = heldTokens(portfolio)
   const [tokenKey, setTokenKey] = useState(tokens[0] ? tokens[0].key : '')
   const [amount, setAmount] = useState('')
@@ -1163,6 +1224,12 @@ function SendFlow({ ctx, portfolio, onClose }) {
         body: { intent_id: prepared.intent_id },
         timeoutMs: 180000,
       })
+      if (response && response.external && response.job) {
+        // A phone wallet: the phone confirms; follow the job.
+        setJob(response.job)
+        setStage('phone')
+        return
+      }
       setResult(response || { ok: false, error: 'No response' })
       setStage('result')
       queryClient.invalidateQueries({ queryKey: ['coinfello', 'portfolio'] })
@@ -1181,6 +1248,13 @@ function SendFlow({ ctx, portfolio, onClose }) {
       jsx(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: 'Close' }),
     ],
   })
+
+  if (stage === 'phone' && job) {
+    return jsxs('div', {
+      className: 'flex flex-col gap-2',
+      children: [header, jsx(PhoneProgress, { ctx, job, steps: prepared && prepared.transactions, onClose })],
+    })
+  }
 
   if (stage === 'result') {
     const ok = result && result.ok
@@ -1226,12 +1300,17 @@ function SendFlow({ ctx, portfolio, onClose }) {
             jsx(Row, { label: 'Send', value: `${summary.amount} ${symbol}${usd}` }),
             jsx(Row, { label: 'Network', value: summary.chainName }),
             jsx(Row, { label: 'To', value: summary.recipient, mono: true }),
-            jsx(Row, { label: 'From', value: 'Automations wallet' }),
+            jsx(Row, { label: 'From', value: phone ? `${accountLabel(account)} ${account.short_address}` : PRIVY_LABEL }),
           ],
         }),
+        phone && prepared.phone_note
+          ? jsx('div', { className: 'cf-notice is-static', children: [jsx(Codicon, { name: 'device-mobile', size: 14 }, 'i'), jsx('span', { className: 'cf-notice-text', children: `Confirm on your phone in ${prepared.wallet_name || accountLabel(account)}. ${prepared.phone_note}` }, 't')] })
+          : null,
         jsx('div', {
           className: cn('text-[0.6875rem]', muted),
-          children: 'This sends immediately from your automations wallet. Check the address: transactions cannot be reversed.',
+          children: phone
+            ? 'Your phone signs and sends it. Check the address: transactions cannot be reversed.'
+            : 'This sends immediately from your CoinFello Wallet via Privy. Check the address: transactions cannot be reversed.',
         }),
         expired
           ? jsx('div', { className: cn('text-xs', down), children: 'This confirmation expired. Review again to refresh it.' })
@@ -1244,7 +1323,7 @@ function SendFlow({ ctx, portfolio, onClose }) {
           children: [
             expired
               ? jsx(Button, { size: 'sm', loading: busy, onClick: review, children: 'Review again' })
-              : jsx(Button, { size: 'sm', loading: busy, onClick: confirm, children: 'Confirm send' }),
+              : jsx(Button, { size: 'sm', loading: busy, onClick: confirm, children: phone ? 'Continue on phone' : 'Confirm send' }),
             jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setStage('form'), children: 'Back' }),
           ],
         }),
@@ -1799,10 +1878,21 @@ function HermesSignIn({ ctx, status, refresh }) {
         children: `If Hermes says ${envName} is missing, run this first:`,
       }),
       commandRow(envLine, 'Copy client id command'),
+      status.sign_in_rejected
+        ? jsx('div', {
+            className: cn('text-xs', down),
+            children:
+              status.sign_in_rejected === 'rejected'
+                ? 'Hermes is signed in, but CoinFello rejected the sign-in. Run the command above again. If a fresh sign-in is rejected too, the problem is on CoinFello\'s side.'
+                : `Hermes is signed in, but CoinFello rejected the sign-in (${status.sign_in_rejected}). Run the command above again. If a fresh sign-in is rejected too, the problem is on CoinFello's side.`,
+          })
+        : null,
       jsxs('div', {
         className: row,
         children: [
-          jsx('span', { className: cn('animate-pulse text-xs', muted), children: 'Waiting for sign-in…' }),
+          status.sign_in_rejected
+            ? jsx('span', { className: cn('text-xs', muted), children: 'Sign-in rejected' })
+            : jsx('span', { className: cn('animate-pulse text-xs', muted), children: 'Waiting for sign-in…' }),
           jsx(Button, { size: 'sm', variant: 'ghost', onClick: refresh, children: 'Check now' }),
         ],
       }),
@@ -2120,7 +2210,7 @@ function ThemePicker({ brand, setBrand }) {
   })
 }
 
-function Settings({ ctx, status, refresh, onBack, onSignOut, message, setMessage, brand, setBrand }) {
+function Settings({ ctx, status, accounts, refresh, onBack, onSignOut, message, setMessage, brand, setBrand, onOpenWallet, onAddWallet }) {
   const who = status.signed_in_as || status.email || ''
   return jsxs(Fragment, {
     children: [
@@ -2131,6 +2221,7 @@ function Settings({ ctx, status, refresh, onBack, onSignOut, message, setMessage
           jsx('span', { className: 'cf-subhead-title', children: 'Settings' }),
         ],
       }),
+      jsx(WalletsSection, { model: accounts, onOpen: onOpenWallet, onAdd: onAddWallet }),
       jsxs('section', {
         className: 'cf-section',
         children: [
@@ -2503,7 +2594,7 @@ function ConfirmSheet({ ctx, cardId, preview, onDone }) {
       isTrade
         ? jsx('div', {
             className: 'cf-hint',
-            children: 'This runs from your automations wallet right away. Transactions cannot be reversed.',
+            children: 'This runs from your CoinFello Wallet via Privy right away. Transactions cannot be reversed.',
           })
         : null,
       expired
@@ -2703,6 +2794,980 @@ function Cards({ ctx }) {
   })
 }
 
+// -- accounts, modes and phone wallets -----------------------------------------
+//
+// A CoinFello account can hold several wallets: the CoinFello Wallet via Privy
+// (CoinFello signs for it) and phone wallets connected with WalletConnect (the
+// phone signs every transaction). The backend (coinfello_accounts.py) feature-
+// detects all of it; on a server without accounts the pane shows only the
+// CoinFello wallet and offers nothing new.
+
+const PRIVY_LABEL = 'CoinFello Wallet via Privy'
+const MODE_OPTIONS = [
+  { value: 'manual', label: 'Manual Mode', description: 'Nothing moves without your approval for that transaction.' },
+  {
+    value: 'automation',
+    label: 'Automation Mode',
+    description: 'Your automations and strategies can run on their own, within your daily limit. Trades your agent proposes still ask you first.',
+  },
+]
+const PHONE_MANUAL_ONLY = 'Phone wallets sign every transaction on your phone, so they only support Manual Mode.'
+const CONNECT_NEEDS_UPDATE = 'Connecting a phone wallet needs a CoinFello server update.'
+const CONNECT_LIVE = ['waiting', 'linking', 'signing']
+
+const useAccounts = (ctx, enabled = true) =>
+  useQuery({
+    queryKey: ['coinfello', 'accounts'],
+    queryFn: () => ctx.rest('/accounts'),
+    staleTime: 15 * 1000,
+    refetchInterval: 30 * 1000,
+    enabled,
+  })
+
+const accountsOf = (data) => (data && data.ok !== false && Array.isArray(data.accounts) ? data : null)
+const activeOf = (model) => (model ? model.accounts.find((a) => a.is_active) || model.accounts[0] || null : null)
+const isPhone = (account) => !!account && account.kind === 'walletconnect'
+const accountLabel = (account) => (!account ? PRIVY_LABEL : isPhone(account) ? account.wallet_name || account.label : PRIVY_LABEL)
+
+function ModeBadge({ account }) {
+  if (!account || !account.mode) return null
+  const auto = account.mode === 'automation'
+  return jsx('span', {
+    className: cn('cf-badge', auto ? 'is-auto' : 'is-manual'),
+    title: auto ? 'Automation Mode' : 'Manual Mode',
+    children: auto ? 'Automation' : 'Manual',
+  })
+}
+
+function AccountGlyph({ account }) {
+  const phone = isPhone(account)
+  return jsxs('span', {
+    className: cn('cf-acct-glyph', phone ? 'is-phone' : 'is-privy'),
+    'aria-hidden': true,
+    children: [
+      jsx(Codicon, { name: phone ? 'device-mobile' : 'shield', size: 13 }),
+      phone && account.status === 'disconnected' ? jsx('i', { className: 'cf-acct-off' }) : null,
+    ],
+  })
+}
+
+/** Selecting an account is optimistic: the header changes at once, every
+ *  wallet query refetches for the new account. */
+function useChooseAccount(ctx) {
+  const queryClient = useQueryClient()
+  return async (address) => {
+    queryClient.setQueryData(['coinfello', 'accounts'], (model) =>
+      model && Array.isArray(model.accounts)
+        ? { ...model, active_account: address, accounts: model.accounts.map((a) => ({ ...a, is_active: a.address === address })) }
+        : model,
+    )
+    try {
+      await ctx.rest('/accounts/active', { method: 'POST', body: { address } })
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ['coinfello'] })
+    }
+  }
+}
+
+/** The header's account picker: label + short address + mode badge; the
+ *  active account is checked. Only shown when the server has accounts. */
+function AccountPicker({ ctx, model, onAdd, onManage }) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef(null)
+  const choose = useChooseAccount(ctx)
+  const active = activeOf(model)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (event) => {
+      if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  if (!active) return null
+  const item = (account) =>
+    jsxs(
+      'button',
+      {
+        type: 'button',
+        role: 'menuitemradio',
+        'aria-checked': !!account.is_active,
+        className: cn('cf-acct-item', account.is_active && 'is-active'),
+        onClick: () => {
+          setOpen(false)
+          if (!account.is_active) choose(account.address)
+        },
+        children: [
+          jsx(AccountGlyph, { account }),
+          jsxs('span', {
+            className: 'cf-acct-text',
+            children: [
+              jsx('span', { className: 'cf-acct-label', children: accountLabel(account) }),
+              jsx('span', {
+                className: 'cf-acct-sub',
+                children: account.status === 'disconnected' ? `${account.short_address} · Not connected` : account.short_address,
+              }),
+            ],
+          }),
+          jsx(ModeBadge, { account }),
+          jsx('span', { className: 'cf-acct-check', children: account.is_active ? jsx(Codicon, { name: 'check', size: 14 }) : null }),
+        ],
+      },
+      account.address,
+    )
+
+  return jsxs('div', {
+    className: 'cf-acct',
+    ref: rootRef,
+    children: [
+      jsxs('button', {
+        type: 'button',
+        className: 'cf-acct-btn',
+        'aria-haspopup': 'menu',
+        'aria-expanded': open,
+        'aria-label': `Active wallet: ${accountLabel(active)} ${active.short_address}. Change wallet`,
+        onClick: () => setOpen(!open),
+        children: [
+          jsx(AccountGlyph, { account: active }),
+          jsxs('span', {
+            className: 'cf-acct-text',
+            children: [
+              jsx('span', { className: 'cf-acct-label', children: accountLabel(active) }),
+              jsx('span', { className: 'cf-acct-sub', children: active.short_address }),
+            ],
+          }),
+          jsx(ModeBadge, { account: active }),
+          jsx(Codicon, { name: open ? 'chevron-up' : 'chevron-down', size: 14 }),
+        ],
+      }),
+      open
+        ? jsxs('div', {
+            className: 'cf-acct-menu',
+            role: 'menu',
+            'aria-label': 'Wallets',
+            children: [
+              ...model.accounts.map(item),
+              jsx('div', { className: 'cf-acct-sep', role: 'separator' }),
+              jsxs('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'cf-acct-item is-plain',
+                disabled: !model.can_connect_wallet,
+                title: model.can_connect_wallet ? undefined : model.connect_unavailable_reason || CONNECT_NEEDS_UPDATE,
+                onClick: () => {
+                  setOpen(false)
+                  onAdd()
+                },
+                children: [jsx(Codicon, { name: 'add', size: 14 }), 'Add wallet'],
+              }),
+              jsxs('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'cf-acct-item is-plain',
+                onClick: () => {
+                  setOpen(false)
+                  onManage()
+                },
+                children: [jsx(Codicon, { name: 'settings-gear', size: 14 }), 'Wallets and modes'],
+              }),
+            ],
+          })
+        : null,
+    ],
+  })
+}
+
+/** A phone wallet that lost its connection: reads work, trading needs it back. */
+function PhoneOfflineNotice({ account, onReconnect }) {
+  if (!isPhone(account) || account.status !== 'disconnected') return null
+  return jsxs('button', {
+    type: 'button',
+    className: 'cf-notice',
+    onClick: onReconnect,
+    children: [
+      jsx(Codicon, { name: 'debug-disconnect', size: 14 }),
+      jsxs('span', {
+        className: 'cf-notice-text',
+        children: [jsx('b', { children: `${accountLabel(account)} is not connected.` }, 'b'), ' Balances still show. Reconnect your phone to trade.'],
+      }),
+      jsx(Codicon, { name: 'chevron-right', size: 14 }),
+    ],
+  })
+}
+
+/** Polls a raise to Automation Mode that waits on the human's browser
+ *  approval (the daily-limit raise pattern), wherever the user is in the pane. */
+function useModePoll(ctx, pendingUrl, refresh, report) {
+  useEffect(() => {
+    if (!pendingUrl) return undefined
+    const timer = setInterval(async () => {
+      try {
+        const result = await ctx.rest('/accounts/mode/poll', { method: 'POST', body: {} })
+        if (!result || result.status === 'pending') return
+        if (result.status !== 'none') report(result.user_message || 'Mode updated.')
+        refresh()
+      } catch {
+        // transient: keep polling
+      }
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [pendingUrl, ctx, refresh, report])
+}
+
+/** Manual / Automation as a two-option radio group. Lowering applies at once
+ *  (optimistic); raising needs a one-click approval in the browser. */
+function ModePicker({ ctx, model, account, refresh }) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const pending = model.pending_mode_change && model.pending_mode_change.account === account.address ? model.pending_mode_change : null
+  const canChange = !!model.can_change_mode
+  const supports = (mode) => (account.modes_supported || []).includes(mode)
+  const selected = draft || account.mode
+
+  const setMode = (mode) =>
+    queryClient.setQueryData(['coinfello', 'accounts'], (m) =>
+      m && Array.isArray(m.accounts) ? { ...m, accounts: m.accounts.map((a) => (a.address === account.address ? { ...a, mode } : a)) } : m,
+    )
+
+  const lower = async (mode) => {
+    const previous = account.mode
+    setError('')
+    setDraft(null)
+    setMode(mode) // optimistic
+    try {
+      const result = await ctx.rest('/accounts/mode', { method: 'POST', body: { account: account.address, mode } })
+      if (!result || result.ok === false) {
+        setMode(previous)
+        setError(errorOf(result, 'Could not change the mode'))
+      } else if (result.status === 'approval_required') {
+        setMode(previous) // the server wants an approval after all
+        ctx.os.openExternal(result.approval_url)
+      }
+    } catch (exc) {
+      setMode(previous)
+      setError(String(exc))
+    } finally {
+      refresh()
+    }
+  }
+
+  const raise = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await ctx.rest('/accounts/mode', { method: 'POST', body: { account: account.address, mode: draft } })
+      if (!result || result.ok === false) setError(errorOf(result, 'Could not start the change'))
+      else if (result.status === 'approval_required') ctx.os.openExternal(result.approval_url)
+      setDraft(null)
+      refresh()
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onPick = (mode) => {
+    if (mode === account.mode) return setDraft(null)
+    if (mode === 'manual') return lower(mode)
+    setDraft(mode)
+  }
+
+  const cancelPending = async () => {
+    await ctx.rest('/accounts/mode/cancel', { method: 'POST', body: {} })
+    refresh()
+  }
+
+  return jsxs('div', {
+    className: 'cf-stack',
+    children: [
+      jsxs('fieldset', {
+        className: 'cf-radios',
+        disabled: !canChange || !!pending,
+        children: [
+          jsx('legend', { className: 'cf-sr-only', children: `Mode for ${accountLabel(account)}` }),
+          ...MODE_OPTIONS.map((option) => {
+            const unavailable = !supports(option.value)
+            return jsxs(
+              'label',
+              {
+                className: cn('cf-radio', selected === option.value && 'is-checked', unavailable && 'is-disabled'),
+                title: unavailable && isPhone(account) ? PHONE_MANUAL_ONLY : undefined,
+                children: [
+                  jsx('input', {
+                    type: 'radio',
+                    name: `coinfello-mode-${account.address}`,
+                    value: option.value,
+                    checked: selected === option.value,
+                    disabled: unavailable,
+                    onChange: () => onPick(option.value),
+                  }),
+                  jsxs('span', {
+                    className: 'cf-radio-text',
+                    children: [
+                      jsx('span', { className: 'cf-radio-label', children: option.label }),
+                      jsx('span', { className: 'cf-hint', children: option.description }),
+                      unavailable && isPhone(account) ? jsx('span', { className: 'cf-hint cf-why', children: PHONE_MANUAL_ONLY }) : null,
+                    ],
+                  }),
+                ],
+              },
+              option.value,
+            )
+          }),
+        ],
+      }),
+      !canChange ? jsx('div', { className: 'cf-hint', children: 'Changing modes needs a CoinFello server update.' }) : null,
+      draft === 'automation' && !pending
+        ? jsxs('div', {
+            className: 'cf-stack',
+            children: [
+              jsx('div', { className: 'cf-hint', children: 'Turning on Automation Mode opens a one-click approval on CoinFello in your browser. Same session, no new sign-in.' }),
+              jsxs('div', {
+                className: 'flex gap-2',
+                children: [
+                  jsx(Button, { size: 'sm', loading: busy, onClick: raise, children: 'Continue in browser' }),
+                  jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setDraft(null), children: 'Cancel' }),
+                ],
+              }),
+            ],
+          })
+        : null,
+      pending
+        ? jsxs('div', {
+            className: 'cf-stack',
+            children: [
+              jsx('div', { className: 'cf-hint', children: 'Approve Automation Mode on CoinFello in your browser (sign in there first if it asks).' }),
+              jsxs('div', {
+                className: row,
+                children: [
+                  jsx('span', { className: 'cf-hint animate-pulse', children: 'Waiting for approval…' }),
+                  jsxs('div', {
+                    className: 'flex gap-1',
+                    children: [
+                      jsx(Button, { size: 'sm', variant: 'outline', onClick: () => ctx.os.openExternal(pending.approval_url), children: 'Reopen' }),
+                      jsx(Button, { size: 'sm', variant: 'ghost', onClick: cancelPending, children: 'Cancel' }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          })
+        : null,
+      error ? jsx('div', { className: 'cf-err', role: 'alert', children: error }) : null,
+    ],
+  })
+}
+
+/** Settings > Wallets: every account, and Add wallet. */
+function WalletsSection({ model, onOpen, onAdd }) {
+  const supported = !!(model && model.supported)
+  const accounts = model ? model.accounts : []
+  return jsxs('section', {
+    className: 'cf-section',
+    children: [
+      jsx('div', { className: 'cf-section-head', children: jsx('span', { className: 'cf-section-title', children: 'Wallets' }) }),
+      jsxs('div', {
+        className: 'cf-card cf-rows',
+        style: { padding: '6px 10px' },
+        children: [
+          ...accounts.map((account) =>
+            jsxs(
+              supported ? 'button' : 'div',
+              {
+                type: supported ? 'button' : undefined,
+                className: cn('cf-wallet-row', supported && 'is-link'),
+                onClick: supported ? () => onOpen(account.address) : undefined,
+                children: [
+                  jsx(AccountGlyph, { account }),
+                  jsxs('span', {
+                    className: 'cf-acct-text',
+                    children: [
+                      jsx('span', { className: 'cf-acct-label', children: accountLabel(account) }),
+                      jsx('span', {
+                        className: 'cf-acct-sub',
+                        children: [account.short_address, account.is_active ? ' · Active' : '', account.status === 'disconnected' ? ' · Not connected' : ''].join(''),
+                      }),
+                    ],
+                  }),
+                  jsx(ModeBadge, { account }),
+                  supported ? jsx(Codicon, { name: 'chevron-right', size: 14 }) : null,
+                ],
+              },
+              account.address,
+            ),
+          ),
+          jsx('div', {
+            className: 'cf-row',
+            children: jsxs('button', {
+              type: 'button',
+              className: 'cf-link',
+              disabled: !(model && model.can_connect_wallet),
+              'aria-disabled': !(model && model.can_connect_wallet),
+              title: model && model.can_connect_wallet ? undefined : (model && model.connect_unavailable_reason) || CONNECT_NEEDS_UPDATE,
+              onClick: onAdd,
+              children: [jsx(Codicon, { name: 'add', size: 12 }), 'Add wallet'],
+            }),
+          }),
+        ],
+      }),
+    ],
+  })
+}
+
+/** One wallet's settings: its mode, and for a phone wallet its connection. */
+function AccountView({ ctx, model, address, onBack, onReconnect, refresh, message }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const account = model && model.accounts.find((a) => a.address === address)
+  if (!account) {
+    return jsxs(Fragment, {
+      children: [
+        jsx(SubHead, { title: 'Wallet', onBack }),
+        jsx('div', { className: 'cf-card cf-hint', children: 'This wallet is no longer on your CoinFello account.' }),
+      ],
+    })
+  }
+  const phone = isPhone(account)
+  const act = async (path, label) => {
+    setBusy(label)
+    setError('')
+    try {
+      const result = await ctx.rest(path, { method: 'POST', body: { address: account.address } })
+      if (!result || result.ok === false) setError(errorOf(result, 'That did not work'))
+      else if (path.endsWith('/unlink')) onBack()
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy('')
+      queryClient.invalidateQueries({ queryKey: ['coinfello'] })
+    }
+  }
+  return jsxs(Fragment, {
+    children: [
+      jsx(SubHead, { title: accountLabel(account), onBack }),
+      jsxs('section', {
+        className: 'cf-card cf-stack',
+        children: [
+          jsxs('div', {
+            className: 'cf-wallet-row',
+            children: [
+              jsx(AccountGlyph, { account }),
+              jsxs('span', {
+                className: 'cf-acct-text',
+                children: [
+                  jsx('span', { className: 'cf-acct-label', children: phone ? `Phone wallet · ${accountLabel(account)}` : PRIVY_LABEL }),
+                  jsx('span', { className: 'cf-acct-sub cf-mono', title: account.address, children: account.short_address }),
+                ],
+              }),
+              jsx(CopyButton, { text: account.address, appearance: 'icon', label: 'Copy address' }),
+            ],
+          }),
+          phone
+            ? jsxs('div', {
+                className: 'cf-allow-state',
+                children: [
+                  jsx('span', { className: cn('cf-dot', account.status === 'connected' ? 'is-on' : 'is-warn') }),
+                  account.status === 'connected' ? 'Connected to Hermes' : 'Not connected: reconnect to trade',
+                ],
+              })
+            : jsx('div', { className: 'cf-hint', children: 'CoinFello signs for this wallet, only as its mode allows.' }),
+        ],
+      }),
+      jsxs('section', {
+        className: 'cf-section',
+        children: [
+          jsx('div', { className: 'cf-section-head', children: jsx('span', { className: 'cf-section-title', children: 'Mode' }) }),
+          jsx('div', { className: 'cf-card', children: jsx(ModePicker, { ctx, model, account, refresh }) }),
+          message ? jsx('div', { className: 'cf-ok', style: { padding: '0 2px' }, children: message }) : null,
+        ],
+      }),
+      phone
+        ? jsxs('section', {
+            className: 'cf-section',
+            children: [
+              jsx('div', { className: 'cf-section-head', children: jsx('span', { className: 'cf-section-title', children: 'Connection' }) }),
+              jsxs('div', {
+                className: 'cf-card cf-rows',
+                children: [
+                  jsx('div', {
+                    className: 'cf-row',
+                    children:
+                      account.status === 'connected'
+                        ? jsx(Button, { size: 'sm', variant: 'outline', loading: busy === 'disconnect', onClick: () => act('/accounts/disconnect', 'disconnect'), children: 'Disconnect phone' })
+                        : jsx(Button, { size: 'sm', onClick: onReconnect, disabled: !model.can_connect_wallet, children: 'Reconnect phone' }),
+                  }),
+                  jsx('div', {
+                    className: 'cf-row',
+                    children: confirmRemove
+                      ? jsxs('div', {
+                          className: 'cf-stack',
+                          children: [
+                            jsx('div', { className: 'cf-hint', children: 'Remove this wallet from your CoinFello account? It stays in your phone; you can connect it again later.' }),
+                            jsxs('div', {
+                              className: 'flex gap-2',
+                              children: [
+                                jsx(Button, { size: 'sm', variant: 'destructive', loading: busy === 'remove', onClick: () => act('/accounts/unlink', 'remove'), children: 'Remove' }),
+                                jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setConfirmRemove(false), children: 'Keep it' }),
+                              ],
+                            }),
+                          ],
+                        })
+                      : jsxs('button', {
+                          type: 'button',
+                          className: 'cf-danger-btn',
+                          disabled: !model.can_unlink,
+                          title: model.can_unlink ? undefined : 'Removing a wallet needs a CoinFello server update.',
+                          onClick: () => setConfirmRemove(true),
+                          children: [jsx(Codicon, { name: 'trash', size: 14 }), 'Remove from CoinFello'],
+                        }),
+                  }),
+                ],
+              }),
+            ],
+          })
+        : null,
+      error ? jsx('div', { className: 'cf-err', role: 'alert', children: error }) : null,
+    ],
+  })
+}
+
+function SubHead({ title, onBack }) {
+  return jsxs('div', {
+    className: 'cf-subhead',
+    children: [
+      jsx('button', { type: 'button', className: 'cf-icon-btn', 'aria-label': 'Back', title: 'Back', onClick: onBack, children: jsx(Codicon, { name: 'arrow-left', size: 16 }) }),
+      jsx('span', { className: 'cf-subhead-title', children: title }),
+    ],
+  })
+}
+
+/** Add wallet -> Mobile wallet (WalletConnect): QR, link signature, done. */
+function ConnectWallet({ ctx, model, onClose }) {
+  const queryClient = useQueryClient()
+  const choose = useChooseAccount(ctx)
+  const [job, setJob] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const live = job && CONNECT_LIVE.includes(job.status)
+
+  useEffect(() => {
+    if (!live) return undefined
+    const timer = setInterval(async () => {
+      try {
+        const next = await ctx.rest(`/walletconnect/connect/${job.id}`)
+        if (next && next.ok !== false) {
+          setJob(next)
+          if (!CONNECT_LIVE.includes(next.status)) queryClient.invalidateQueries({ queryKey: ['coinfello', 'accounts'] })
+        }
+      } catch {
+        // transient: keep polling
+      }
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [live, job && job.id])
+
+  const start = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await ctx.rest('/walletconnect/connect', { method: 'POST', body: {} })
+      if (!result || result.ok === false) setError(errorOf(result, 'Could not start WalletConnect'))
+      else setJob(result)
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancel = async () => {
+    if (job && live) {
+      try {
+        await ctx.rest(`/walletconnect/connect/${job.id}/cancel`, { method: 'POST', body: {} })
+      } catch {
+        // closing anyway
+      }
+    }
+    onClose()
+  }
+
+  const can = !!(model && model.can_connect_wallet)
+  let body
+  if (!job) {
+    body = jsxs('div', {
+      className: 'cf-stack',
+      children: [
+        jsxs('button', {
+          type: 'button',
+          className: 'cf-option',
+          disabled: !can || busy,
+          title: can ? undefined : (model && model.connect_unavailable_reason) || CONNECT_NEEDS_UPDATE,
+          onClick: start,
+          children: [
+            jsx('span', { className: 'cf-acct-glyph is-phone', 'aria-hidden': true, children: jsx(Codicon, { name: 'device-mobile', size: 15 }) }),
+            jsxs('span', {
+              className: 'cf-radio-text',
+              children: [
+                jsx('span', { className: 'cf-radio-label', children: 'Mobile wallet (WalletConnect)' }),
+                jsx('span', { className: 'cf-hint', children: 'MetaMask, Rainbow, Trust, Coinbase Wallet, Rabby, Zerion and other WalletConnect wallets.' }),
+              ],
+            }),
+            jsx(Codicon, { name: busy ? 'loading' : 'chevron-right', size: 14 }),
+          ],
+        }),
+        jsx('div', {
+          className: 'cf-hint',
+          children: can
+            ? 'Your phone will ask for one signature to link the wallet to your CoinFello account. It moves no funds and gives no spending permission. After that, every transaction from it is confirmed on your phone.'
+            : CONNECT_NEEDS_UPDATE,
+        }),
+      ],
+    })
+  } else if (job.status === 'waiting') {
+    body = jsxs('div', {
+      className: 'cf-stack',
+      children: [
+        jsx('div', { className: 'cf-confirm-title', children: 'Scan with your phone' }),
+        job.qr_svg
+          ? jsx('div', { className: 'cf-qr', children: jsx('img', { src: job.qr_svg, alt: 'WalletConnect QR code' }) })
+          : jsx('div', { className: 'cf-hint', children: 'QR unavailable: copy the link instead.' }),
+        jsx('div', { className: 'cf-hint cf-center', children: 'Open your wallet app, scan this code and approve the connection.' }),
+        jsxs('div', {
+          className: 'cf-links',
+          style: { justifyContent: 'center' },
+          children: [
+            jsx(CopyButton, { text: job.uri, appearance: 'button', label: 'Copy link' }),
+          ],
+        }),
+        jsx('div', { className: 'cf-hint', children: job.link_note }),
+        jsx('div', { className: 'cf-hint cf-wallet-names', children: `On your phone already? Open the link in ${(job.deep_links || []).map((l) => l.name).join(', ')}.` }),
+        jsx('span', { className: 'cf-hint animate-pulse', children: 'Waiting for your phone…' }),
+      ],
+    })
+  } else if (job.status === 'linking' || job.status === 'signing') {
+    body = jsxs('div', {
+      className: 'cf-stack',
+      children: [
+        jsx('div', { className: 'cf-confirm-title', children: `Approve the signature in ${job.wallet_name || 'your wallet'}` }),
+        jsx('div', {
+          children: `It links ${shortAddr(job.current || (job.addresses || [])[0] || '')} to your CoinFello account. It moves no funds and gives no spending permission.`,
+        }),
+        jsxs('div', { className: 'cf-phone-wait', children: [jsx('span', { className: 'cf-act-pulse' }), 'Waiting for your phone…'] }),
+      ],
+    })
+  } else if (job.status === 'done') {
+    const linked = (job.linked || [])[0]
+    body = jsxs('div', {
+      className: 'cf-stack',
+      children: [
+        jsxs('div', { className: 'cf-ok', children: [jsx(Codicon, { name: 'pass', size: 14 }), ` ${job.wallet_name || 'Your wallet'} is connected`] }),
+        jsx('div', { className: 'cf-hint', children: job.user_message }),
+        jsxs('div', {
+          className: 'flex gap-2',
+          children: [
+            linked ? jsx(Button, { size: 'sm', onClick: () => choose(linked).then(onClose), children: 'Use this wallet' }) : null,
+            jsx(Button, { size: 'sm', variant: 'ghost', onClick: onClose, children: 'Done' }),
+          ],
+        }),
+      ],
+    })
+  } else {
+    body = jsxs('div', {
+      className: 'cf-stack',
+      children: [
+        jsx('div', { className: 'cf-err', children: job.user_message || 'The wallet was not connected.' }),
+        job.error ? jsx('div', { className: 'cf-hint cf-mono', children: job.error }) : null,
+        jsxs('div', {
+          className: 'flex gap-2',
+          children: [
+            jsx(Button, { size: 'sm', loading: busy, onClick: () => { setJob(null); start() }, children: 'Try again' }),
+            jsx(Button, { size: 'sm', variant: 'ghost', onClick: onClose, children: 'Close' }),
+          ],
+        }),
+      ],
+    })
+  }
+  return jsxs(Fragment, {
+    children: [
+      jsx(SubHead, { title: job ? 'Connect a mobile wallet' : 'Add wallet', onBack: cancel }),
+      jsx('section', { className: 'cf-card', children: body }),
+      live ? jsx(Button, { size: 'sm', variant: 'ghost', onClick: cancel, children: 'Cancel' }) : null,
+      error ? jsx('div', { className: 'cf-err', role: 'alert', children: error }) : null,
+    ],
+  })
+}
+
+const PURPOSE_TEXT = { approve: 'Token approval', swap: 'Swap', bridge: 'Bridge', send: 'Send', transaction: 'Transaction' }
+
+/** A phone wallet's transactions, one at a time: "Confirm on your phone in
+ *  <wallet>", transaction n of N, then what was and wasn't sent. */
+function PhoneProgress({ ctx, job: first, steps, onClose }) {
+  const queryClient = useQueryClient()
+  const [job, setJob] = useState(first)
+  const running = job && job.status === 'running'
+
+  useEffect(() => {
+    if (!running) return undefined
+    const timer = setInterval(async () => {
+      try {
+        const next = await ctx.rest(`/phone/job/${job.id}`)
+        if (next && next.ok !== undefined && next.id) {
+          setJob(next)
+          if (next.status !== 'running') queryClient.invalidateQueries({ queryKey: ['coinfello'] })
+        }
+      } catch {
+        // transient: keep polling
+      }
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [running, job && job.id])
+
+  const cancel = async () => {
+    try {
+      const next = await ctx.rest(`/phone/job/${job.id}/cancel`, { method: 'POST', body: {} })
+      if (next && next.id) setJob(next)
+    } catch {
+      // the poll picks it up
+    }
+  }
+
+  const total = job.total || (steps || []).length || 1
+  const purposes = (steps || []).map((s) => s.purpose)
+  const sent = job.sent || []
+  const stepState = (i) => {
+    if (sent[i]) return sent[i].status === 'reverted' ? 'bad' : sent[i].status === 'confirmed' ? 'done' : running && job.index === i + 1 ? 'live' : 'done'
+    if (running && job.index === i + 1) return 'live'
+    return running ? 'todo' : 'skipped'
+  }
+  const stepText = (i) => {
+    const state = stepState(i)
+    if (state === 'live') return job.phase === 'receipt' ? 'Sent. Waiting for it to confirm on-chain…' : 'Waiting for you to confirm on your phone…'
+    if (state === 'done') return sent[i] && sent[i].status === 'confirmed' ? 'Confirmed' : 'Sent'
+    if (state === 'bad') return 'Failed on-chain'
+    if (state === 'skipped') return 'Not sent'
+    return 'Next'
+  }
+
+  return jsxs('section', {
+    className: 'cf-card cf-confirm cf-stack',
+    'aria-live': 'polite',
+    children: [
+      jsxs('div', {
+        className: 'cf-phone-head',
+        children: [
+          jsx('span', { className: 'cf-acct-glyph is-phone', 'aria-hidden': true, children: jsx(Codicon, { name: 'device-mobile', size: 15 }) }),
+          jsxs('div', {
+            className: 'min-w-0',
+            children: [
+              jsx('div', {
+                className: 'cf-confirm-title',
+                children: running ? `Confirm on your phone in ${job.wallet_name}` : job.ok ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : 'Stopped',
+              }),
+              jsx('div', { className: 'cf-hint', children: running ? `Transaction ${Math.max(1, job.index)} of ${total}` : `${sent.length} of ${total} sent` }),
+            ],
+          }),
+        ],
+      }),
+      jsx('ol', {
+        className: 'cf-steps',
+        children: Array.from({ length: total }, (_, i) =>
+          jsxs(
+            'li',
+            {
+              className: cn('cf-step', `is-${stepState(i)}`),
+              children: [
+                jsx('span', {
+                  className: 'cf-step-mark',
+                  children:
+                    stepState(i) === 'live'
+                      ? jsx('span', { className: 'cf-act-pulse' })
+                      : stepState(i) === 'done'
+                        ? jsx(Codicon, { name: 'check', size: 12 })
+                        : stepState(i) === 'bad'
+                          ? jsx(Codicon, { name: 'error', size: 12 })
+                          : String(i + 1),
+                }),
+                jsxs('span', {
+                  className: 'cf-step-text',
+                  children: [
+                    jsx('span', { className: 'cf-step-title', children: PURPOSE_TEXT[purposes[i]] || PURPOSE_TEXT[(sent[i] || {}).purpose] || `Transaction ${i + 1}` }),
+                    jsx('span', { className: 'cf-hint', children: stepText(i) }),
+                  ],
+                }),
+                sent[i] && sent[i].explorer_url
+                  ? jsx('button', { type: 'button', className: 'cf-icon-btn', title: 'View transaction', 'aria-label': 'View transaction', onClick: () => ctx.os.openExternal(sent[i].explorer_url), children: jsx(Codicon, { name: 'link-external', size: 13 }) })
+                  : null,
+              ],
+            },
+            i,
+          ),
+        ),
+      }),
+      running
+        ? jsx('div', { className: 'cf-hint', children: 'Each one waits up to 5 minutes for your phone. Nothing is sent until you confirm it there.' })
+        : jsx('div', { className: job.ok ? 'cf-ok' : 'cf-err', children: job.user_message }),
+      jsx('div', {
+        className: 'flex gap-2',
+        children: running
+          ? jsx(Button, { size: 'sm', variant: 'ghost', onClick: cancel, children: 'Cancel' })
+          : jsx(Button, { size: 'sm', onClick: onClose, children: 'Done' }),
+      }),
+    ],
+  })
+}
+
+/** Swap from a phone wallet: CoinFello's swap view signs with the CoinFello
+ *  wallet, so a phone wallet gets this form; the server prepares, the phone signs. */
+function PhoneSwapFlow({ ctx, portfolio, account, onClose }) {
+  const tokens = heldTokens(portfolio)
+  const [tokenKey, setTokenKey] = useState(tokens[0] ? tokens[0].key : '')
+  const [toToken, setToToken] = useState('')
+  const [amount, setAmount] = useState('')
+  const [stage, setStage] = useState('form')
+  const [prepared, setPrepared] = useState(null)
+  const [expired, setExpired] = useState(false)
+  const [job, setJob] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const token = tokens.find((r) => r.key === tokenKey)
+  const parsed = normalizeAmount(amount)
+  const canReview = !busy && token && !parsed.error && toToken.trim()
+
+  const review = async () => {
+    if (!canReview) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await ctx.rest('/swap/prepare', {
+        method: 'POST',
+        body: { from_chain_id: token.chain_id, from_token: token.address, to_token: toToken.trim(), amount: parsed.amount },
+      })
+      if (!response || response.ok === false) setError(errorOf(response, 'Could not prepare the swap'))
+      else {
+        setPrepared(response)
+        setExpired(false)
+        setStage('review')
+      }
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirm = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await ctx.rest('/intent/execute', { method: 'POST', body: { intent_id: prepared.intent_id } })
+      if (response && response.external && response.job) {
+        setJob(response.job)
+        setStage('phone')
+      } else setError(errorOf(response, 'Could not send it to your phone'))
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const header = jsx(SubHead, { title: 'Swap', onBack: onClose })
+  if (stage === 'phone' && job) {
+    return jsxs(Fragment, { children: [header, jsx(PhoneProgress, { ctx, job, steps: prepared.transactions, onClose })] })
+  }
+  if (stage === 'review' && prepared) {
+    const s = prepared.summary || {}
+    const src = s.from || {}
+    const dst = s.to || {}
+    return jsxs(Fragment, {
+      children: [
+        header,
+        jsxs('section', {
+          className: 'cf-card cf-stack',
+          children: [
+            jsxs('div', {
+              className: 'flex flex-col gap-1.5',
+              children: [
+                jsx(Row, { label: 'Swap', value: `${src.amount || ''} ${src.symbol || ''}`.trim() }),
+                jsx(Row, { label: 'For at least', value: `${dst.minimumAmount || dst.amount || ''} ${dst.symbol || ''}`.trim() }),
+                s.fromChainName ? jsx(Row, { label: 'Network', value: s.toChainName && s.toChainName !== s.fromChainName ? `${s.fromChainName} to ${s.toChainName}` : s.fromChainName }) : null,
+                jsx(Row, { label: 'From', value: `${accountLabel(account)} ${account.short_address}` }),
+              ],
+            }),
+            prepared.server_description ? jsx('div', { className: 'cf-hint', children: prepared.server_description }) : null,
+            jsx('div', { className: 'cf-notice is-static', children: [jsx(Codicon, { name: 'device-mobile', size: 14 }, 'i'), jsx('span', { className: 'cf-notice-text', children: prepared.phone_note }, 't')] }),
+            expired
+              ? jsx('div', { className: 'cf-err', children: 'This confirmation expired. Review again to refresh it.' })
+              : jsxs('div', { className: 'cf-hint', children: ['Confirmation valid for ', jsx(Countdown, { seconds: prepared.expires_in_seconds || 120, onExpired: () => setExpired(true) })] }),
+            jsxs('div', {
+              className: 'flex gap-2',
+              children: [
+                expired
+                  ? jsx(Button, { size: 'sm', loading: busy, onClick: review, children: 'Review again' })
+                  : jsx(Button, { size: 'sm', loading: busy, onClick: confirm, children: 'Continue on phone' }),
+                jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setStage('form'), children: 'Back' }),
+              ],
+            }),
+            error ? jsx('div', { className: 'cf-err', children: error }) : null,
+          ],
+        }),
+      ],
+    })
+  }
+  return jsxs(Fragment, {
+    children: [
+      header,
+      jsxs('form', {
+        className: 'cf-card cf-stack',
+        onSubmit: (event) => {
+          event.preventDefault()
+          review()
+        },
+        children: [
+          tokens.length === 0
+            ? jsx('div', { className: 'cf-hint', children: 'Nothing to swap yet: fund this wallet first.' })
+            : jsxs(Select, {
+                value: tokenKey,
+                onValueChange: setTokenKey,
+                children: [
+                  jsx(SelectTrigger, { className: 'w-full', children: jsx(SelectValue, { placeholder: 'From token' }) }),
+                  jsx(SelectContent, {
+                    children: tokens.map((r) => jsx(SelectItem, { value: r.key, children: `${r.symbol} · ${r.chain_name} · ${r.balance_text}` }, r.key)),
+                  }),
+                ],
+              }),
+          jsxs('div', {
+            className: 'flex gap-2',
+            children: [
+              jsx(Input, { value: amount, inputMode: 'decimal', placeholder: '0.00', onChange: (e) => setAmount(e.target.value) }),
+              jsx(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: !token, onClick: () => token && setAmount(token.balance), children: 'Max' }),
+            ],
+          }),
+          amount.trim() && parsed.error ? jsx('div', { className: 'cf-err', role: 'alert', children: parsed.error }) : null,
+          jsx(Input, { value: toToken, placeholder: 'To token (symbol or 0x address)', spellCheck: false, onChange: (e) => setToToken(e.target.value) }),
+          jsx('div', { className: 'cf-hint', children: `From ${accountLabel(account)} ${account.short_address}. Your phone confirms each transaction.` }),
+          jsx(Button, { type: 'submit', size: 'sm', loading: busy, disabled: !canReview, children: 'Review' }),
+          error ? jsx('div', { className: 'cf-err', children: error }) : null,
+        ],
+      }),
+    ],
+  })
+}
+
 // -- pane ----------------------------------------------------------------------
 
 function Pane({ ctx }) {
@@ -2729,8 +3794,13 @@ function Pane({ ctx }) {
     ctx.storage.set('homeTab', tab)
   }
   const home = () => setView({ kind: 'home' })
+  const accountsQuery = useAccounts(ctx, connected)
+  const accounts = connected ? accountsOf(accountsQuery.data) : null
+  const active = activeOf(accounts)
+  const [modeMessage, setModeMessage] = useState('')
 
   useLimitPoll(ctx, connected ? data.pending_limit_change_url : null, refresh, setAllowanceMessage)
+  useModePoll(ctx, accounts && accounts.pending_mode_change ? accounts.pending_mode_change.approval_url : null, refresh, setModeMessage)
 
   useEarnRequests(ctx, connected && !!data.earn_supported, (request) =>
     setView({ kind: 'earn', query: request.query || '', requestId: request.id }),
@@ -2744,6 +3814,7 @@ function Pane({ ctx }) {
     queryClient.removeQueries({ queryKey: ['coinfello', 'portfolio'] })
     queryClient.removeQueries({ queryKey: ['coinfello', 'wallet'] })
     queryClient.removeQueries({ queryKey: ['coinfello', 'activity'] })
+    queryClient.removeQueries({ queryKey: ['coinfello', 'accounts'] })
     queryClient.setQueryData(['coinfello', 'status'], {
       endpoint: previous.endpoint,
       app_url: previous.app_url,
@@ -2771,7 +3842,24 @@ function Pane({ ctx }) {
       ],
     })
   } else if (connected && view.kind === 'send') {
-    body = jsx(SendFlow, { ctx, portfolio: view.portfolio, onClose: home })
+    body = jsx(SendFlow, { ctx, portfolio: view.portfolio, account: active, onClose: home })
+  } else if (connected && view.kind === 'phoneSwap' && active) {
+    body = jsx(PhoneSwapFlow, { ctx, portfolio: view.portfolio, account: active, onClose: home })
+  } else if (connected && view.kind === 'connect') {
+    body = jsx(ConnectWallet, { ctx, model: accounts, onClose: view.back ? () => setView(view.back) : home })
+  } else if (connected && view.kind === 'account') {
+    body = jsx(AccountView, {
+      ctx,
+      model: accounts,
+      address: view.address,
+      refresh,
+      message: modeMessage,
+      onBack: () => {
+        setModeMessage('')
+        setView({ kind: 'settings' })
+      },
+      onReconnect: () => setView({ kind: 'connect', back: view }),
+    })
   } else if (connected && view.kind === 'swap') {
     body = jsx(EmbedView, { ctx, appUrl: data.app_url, kind: 'swap', onClose: home })
   } else if (connected && view.kind === 'earn') {
@@ -2784,17 +3872,33 @@ function Pane({ ctx }) {
       onClose: home,
     })
   } else if (connected && view.kind === 'settings') {
-    body = jsx(Settings, { ctx, status: data, refresh, onBack: home, onSignOut: signOut, message: allowanceMessage, setMessage: setAllowanceMessage, brand, setBrand })
+    body = jsx(Settings, {
+      ctx,
+      status: data,
+      accounts,
+      refresh,
+      onBack: home,
+      onSignOut: signOut,
+      message: allowanceMessage,
+      setMessage: setAllowanceMessage,
+      brand,
+      setBrand,
+      onOpenWallet: (address) => setView({ kind: 'account', address }),
+      onAddWallet: () => setView({ kind: 'connect', back: { kind: 'settings' } }),
+    })
   } else if (connected) {
     body = jsxs(Fragment, {
       children: [
         jsx(Cards, { ctx }),
         jsx(Hero, {
           ctx,
+          account: active,
           onSend: (portfolio) => setView({ kind: 'send', portfolio }),
-          onSwap: () => setView({ kind: 'swap' }),
+          onSwap: (portfolio) =>
+            setView(portfolio && portfolio.swap_mode === 'phone' ? { kind: 'phoneSwap', portfolio } : { kind: 'swap' }),
           onEarn: () => setView({ kind: 'earn' }),
         }),
+        jsx(PhoneOfflineNotice, { account: active, onReconnect: () => setView({ kind: 'connect' }) }),
         jsx(ModelNotice, { status: data }),
         jsx(AllowanceNotice, { status: data, message: allowanceMessage, onOpen: () => setView({ kind: 'settings' }) }),
         jsx(Assets, { ctx, tab: homeTab, setTab: setHomeTab }),
@@ -2836,6 +3940,14 @@ function Pane({ ctx }) {
           }),
         ],
       }),
+      connected && accounts && accounts.supported
+        ? jsx(AccountPicker, {
+            ctx,
+            model: accounts,
+            onAdd: () => setView({ kind: 'connect' }),
+            onManage: () => setView({ kind: 'settings' }),
+          })
+        : null,
       body,
     ],
   })

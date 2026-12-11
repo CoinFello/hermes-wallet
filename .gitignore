@@ -5,3 +5,4 @@ __pycache__/
 .coinfello-state.json
 .coinfello-venues-*.json
 .DS_Store
+.coinfello-walletconnect.json

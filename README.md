@@ -95,8 +95,11 @@ Screenshots use demo data.
 - **Sign in**: shows the `hermes auth add coinfello:coinfello` command with a
   copy button, and picks the sign-in up on its own once you have approved it
   in your browser.
-- **Automations wallet**: address with copy button and a scannable QR to
-  fund it (same address on every EVM network).
+- **CoinFello Wallet via Privy**: address with copy button and a scannable QR
+  to fund it (same address on every EVM network).
+- **Phone wallets and modes** (on CoinFello servers with accounts): connect
+  a phone wallet with WalletConnect, pick the active wallet in the header, and
+  set each wallet's mode (see "Wallets, modes and phone wallets" below).
 - **Portfolio**: total value with its 24h move, balances grouped per network
   with token logos, using the same rules as the web Portfolio view
   (`coinfello_portfolio.py` names the web function each rule is ported from).
@@ -121,7 +124,7 @@ From source:
 git clone https://github.com/CoinFello/hermes-wallet.git
 cd hermes-wallet
 ./install.sh                       # copies the plugin into ~/.hermes/plugins/coinfello
-hermes plugins enable coinfello    # admits it AND installs its Python deps (segno)
+hermes plugins enable coinfello    # admits it AND installs its Python deps
 ```
 
 Restart Hermes. The agent tools appear as `coinfello_*`. The desktop pane
@@ -155,7 +158,7 @@ you approve it.
 
 - **Header:** the CoinFello logo (wordmark follows your theme's text colour),
   connection state, and a **Settings** gear.
-- **Home:** the automations wallet card (address + copy, portfolio total and
+- **Home:** the active wallet's card (address + copy, portfolio total and
   24h change, Send / Swap / Earn / Receive, where Receive shows the funding
   QR, and **Full portfolio** / **Strategies** right under them). Below that,
   assets grouped by network and the wallet's activity.
@@ -188,7 +191,7 @@ round token icons and rounded cards.
 `coinfello_disconnect` (or **Sign out** in Settings) asks CoinFello to revoke
 the grant, which ends it at once for every copy of its tokens. Run
 `hermes auth logout coinfello:coinfello` to also remove it from Hermes. Turning
-off the Automation Wallet in the CoinFello app ends it too.
+off automations for the CoinFello Wallet via Privy in the CoinFello app ends it too.
 
 ## Trading from the agent
 
@@ -354,13 +357,53 @@ window but the host's own frame are ignored; heights are clamped to
   shows the `yield` card when it has a token to show (otherwise the deposit
   card, as before). The agent's note says whether its rows offer Deposit.
 
+## Wallets, modes and phone wallets
+
+On CoinFello servers that offer accounts (`list_accounts`; the plugin
+feature-detects it, and on older servers shows only the CoinFello wallet),
+a CoinFello account can hold several wallets:
+
+- **CoinFello Wallet via Privy**: the wallet CoinFello signs for.
+- **Phone wallets** connected with WalletConnect (MetaMask, Rainbow, Trust,
+  Coinbase Wallet, Rabby, Zerion, ...). In the pane: account menu > **Add
+  wallet** > **Mobile wallet (WalletConnect)**, scan the code, approve the
+  connection, then sign ONE message on the phone that links the wallet to your
+  CoinFello account (it moves no funds and gives no spending permission). The
+  agent can start the same flow (`coinfello_connect_wallet`), but nothing is
+  linked without your phone.
+
+Every wallet has a **mode**, set in the pane only (no agent tool can change
+it): **Manual Mode** (nothing moves without your approval for that
+transaction) or **Automation Mode** (your automations and strategies can run
+on their own, within your daily limit; trades your agent proposes still ask
+you first). Lowering to Manual applies at once; turning Automation on opens a
+one-click approval in your browser. Phone wallets sign every transaction on
+your phone, so they only support Manual Mode.
+
+The header picks the **active wallet**; reads and trades use it, and the
+agent's tools take an optional `account` to use another one
+(`coinfello_accounts` lists them). Trading from a phone wallet: CoinFello
+prepares and checks the trade, Hermes asks you to approve it ("You will
+confirm N transaction(s) in <wallet> on your phone"), then each transaction is
+sent to your phone with WalletConnect `eth_sendTransaction`, one at a time
+(an approval must confirm on-chain before the swap is sent), and the hashes
+are recorded with CoinFello. If you reject one on the phone or it times out
+(5 minutes each), Hermes stops and says exactly what was and wasn't sent.
+
+WalletConnect runs inside the Hermes gateway (`coinfello_wc/`, a vendored copy
+of ApeWorX's [walletconnect-py](https://github.com/ApeWorX/walletconnect-py),
+Apache-2.0, see `coinfello_wc/_vendor/NOTICE`). Its session keys are kept in
+the plugin's private state (written 0600), and sessions survive a gateway
+restart. The WalletConnect project id defaults to CoinFello's public one;
+override it with the plugin setting `walletconnect_project_id`.
+
 ## Security notes
 
 - The plugin stores no credential and reads none: no `.env`, no `auth.json`.
   Hermes holds the CoinFello OAuth grant and attaches it to the plugin's
   requests, only for `app.coinfello.com`. The grant can move funds within the
   daily limit you chose; revoke it with `coinfello_disconnect`, or in the
-  CoinFello app (Automation Wallet), which ends it immediately.
+  CoinFello app (CoinFello Wallet via Privy), which ends it immediately.
 - Stored by the plugin: non-secret state in Hermes's plugin store
   (`plugin-data/coinfello/state.json`): whether the last request was signed
   in, the wallet address, the access level and a pending limit change.
@@ -379,6 +422,10 @@ window but the host's own frame are ignored; heights are clamped to
 - `coinfello_execute` runs only intents this Hermes process prepared, once,
   after you approve the server's summary in Hermes.
 - Fast reads (`get_*`) are read-only.
+- Phone wallets: CoinFello never holds their keys; the phone signs and sends
+  every transaction. The WalletConnect session keys (which let this Hermes
+  ask the phone to sign) are stored only in the plugin's private state
+  (0600); disconnecting or removing the wallet in the pane ends the session.
 
 ## Privacy and usage data
 
@@ -394,9 +441,14 @@ grant when you sign out from the pane. Every request names the client in its `Us
 of its service on its servers**, under the
 [CoinFello privacy policy](https://coinfello.com/privacy-policy): at most once a day
 per signed-in session, an activity event with your CoinFello account id, the
-session's automation wallet address, the session id, and the client name and
+session's CoinFello Wallet via Privy address, the session id, and the client name and
 version. That is how CoinFello counts daily and monthly active users and
 installs. Signing out ends the grant; the plugin keeps no other identifier.
+
+Phone wallets: the plugin connects to the WalletConnect relay
+(`relay.walletconnect.org`, end-to-end encrypted between Hermes and your
+phone) with CoinFello's public project id, and checks transaction receipts on
+public RPC endpoints (`*.publicnode.com` and each chain's public RPC).
 
 Other network calls: token and network icons from MetaMask's icon service
 (`static.cx.metamask.io`) and CoinFello's site, and block explorers you
@@ -409,7 +461,8 @@ other network access.
 ## Development
 
 ```bash
-uv run --no-project --with pytest --with fastapi --with httpx --with 'segno>=1.6,<2' pytest tests/
+uv run --no-project --with pytest --with fastapi --with httpx --with 'segno>=1.6,<2' \
+  --with 'cryptography>=42,<52' --with 'websockets>=13,<17' pytest tests/
 node --test tests/card_bridge.test.mjs   # the pane's card bridge (pytest runs it too when node is installed)
 node --test tests/amount.test.mjs        # the pane's amount normalizer (likewise)
 node --test tests/embed_host.test.mjs    # the pane's swap/Earn/portfolio embed host (likewise)
@@ -422,7 +475,7 @@ no network or real credentials involved.
 
 ```
 ├── plugin.yaml            agent-plugin manifest (provides_tools)
-├── pyproject.toml         Python deps (segno), installed by Hermes plugin admission
+├── pyproject.toml         Python deps (segno + the WalletConnect client's), installed by Hermes plugin admission
 ├── __init__.py            register(ctx): registers the agent tools and the approval hook
 ├── coinfello_mcp.py       stdlib MCP streamable-HTTP client
 ├── coinfello_state.py     endpoint + non-secret pane state (no credentials)
@@ -432,6 +485,8 @@ no network or real credentials involved.
 ├── coinfello_trades.py    prepare/execute, the approval hook, transfer status
 ├── coinfello_cards.py     MCP App cards: show, card records, CSP, bridge allowlist
 ├── coinfello_earn.py      the Earn view: preselects, frame query, the agent's open request
+├── coinfello_accounts.py  accounts, active account, modes, phone connect + phone execution
+├── coinfello_wc/          WalletConnect manager (+ _vendor/walletconnect, Apache-2.0)
 ├── dashboard/             web/desktop backend: FastAPI router at /api/plugins/coinfello/
 ├── desktop/plugin.js      desktop pane + statusbar chip + card frames
 └── tests/                 mock-MCP test suite

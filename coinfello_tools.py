@@ -12,11 +12,13 @@ from typing import Any, Callable
 from tools.registry import tool_error, tool_result
 
 try:  # package import inside Hermes; plain import in tests
+    from . import coinfello_accounts as accounts
     from . import coinfello_cards as cards
     from . import coinfello_core as core
     from . import coinfello_models as models
     from . import coinfello_trades as trades
 except ImportError:  # pragma: no cover
+    import coinfello_accounts as accounts  # type: ignore[no-redef]
     import coinfello_cards as cards  # type: ignore[no-redef]
     import coinfello_core as core  # type: ignore[no-redef]
     import coinfello_models as models  # type: ignore[no-redef]
@@ -44,6 +46,13 @@ _CHAIN_IDS = {
     "type": "array",
     "items": {"type": "integer"},
     "description": "Chain IDs to limit the read to (e.g. [8453] for Base); omit for every supported chain",
+}
+_ACCOUNT = {
+    "type": "string",
+    "description": (
+        "Which of the human's wallets to use: an address from coinfello_accounts. "
+        "Omit for the active one (chosen in the CoinFello pane)."
+    ),
 }
 _TOKEN = lambda key: {  # noqa: E731
     "type": "string",
@@ -158,9 +167,74 @@ def _job_status(args: dict) -> Any:
 
 def _read(tool_name: str):
     def handler(args: dict) -> Any:
-        return core.call(tool_name, args)
+        args = dict(args)
+        account = args.pop("account", None)
+        return core.call(tool_name, accounts.with_account(tool_name, args, account))
 
     return handler
+
+
+def _accounts_list(args: dict) -> Any:
+    model = accounts.accounts_model(refresh=bool(args.get("refresh")))
+    rows = [
+        {k: row.get(k) for k in ("label", "address", "short_address", "kind", "mode", "modes_supported",
+                                 "status", "is_active", "is_default", "wallet_name", "status_note")
+         if row.get(k) is not None}
+        for row in model["accounts"]
+    ]
+    out = {
+        "ok": True,
+        "accounts": rows,
+        "active_account": model["active_account"],
+        "accounts_supported": model["supported"],
+        "can_connect_wallet": model["can_connect_wallet"],
+        "mode_help": model["mode_help"],
+        "note": (
+            "Pass `account` (an address from this list) to the read and trade tools to use a "
+            "wallet other than the active one. Modes and removing a wallet are changed only "
+            "by the human in the CoinFello pane, never by a tool."
+        ),
+    }
+    if not model["supported"]:
+        out["note"] = "This CoinFello server has one wallet per account: the CoinFello Wallet via Privy."
+    return out
+
+
+def _connect_wallet(args: dict) -> Any:
+    surface = cards.session_surface()
+    if surface == "cron":
+        raise RuntimeError(
+            "Connecting a phone wallet needs the person and their phone; it cannot run from a "
+            "scheduled job."
+        )
+    job_id = str(args.get("connection_id") or "").strip()
+    if job_id:
+        job = accounts.connect_status(job_id)
+        job.pop("qr_svg", None)
+        return job
+    job = accounts.start_connect(surface=surface or "")
+    links = ", ".join(f"{link['name']}: {link['url']}" for link in job.get("deep_links") or [])
+    pane = surface in ("", "desktop")
+    return {
+        "ok": True,
+        "connection_id": job["id"],
+        "status": job["status"],
+        "walletconnect_uri": job["uri"],
+        "wallet_links": job["deep_links"],
+        "user_message": (
+            ("Open the CoinFello pane in Hermes and scan the code under Add wallet > Mobile wallet "
+             "with your phone's wallet app, or open this link on your phone: " if pane else
+             "On your phone, open this link in your wallet app (or copy it into the app's "
+             "WalletConnect scanner): ")
+            + job["uri"] + ". " + accounts.LINK_SIGNATURE_NOTE
+        ),
+        "next": (
+            "Send user_message to the human exactly as written. Nothing is linked until they "
+            "approve the connection and the one signature on their phone. Call this tool again "
+            "with connection_id every 10-20 seconds to see when it is done. Wallet links (open on "
+            "the phone): " + links
+        ),
+    }
 
 
 def _quote(args: dict) -> Any:
@@ -178,7 +252,7 @@ def _quote(args: dict) -> Any:
         payload["to_chain_id"] = int(args["to_chain_id"])
     if args.get("slippage") is not None:
         payload["slippage"] = float(args["slippage"])
-    return core.call("get_quote", payload)
+    return core.call("get_quote", accounts.with_account("get_quote", payload, args.get("account")))
 
 
 def _prepare_swap(args: dict) -> Any:
@@ -230,7 +304,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
             "coinfello_status",
             "Show the CoinFello connection state: whether a session is signed in "
             "and as whom, its access (read_only, or trade with daily_limit_usd, "
-            "spent_today_usd and remaining_today_usd), the automation wallet "
+            "spent_today_usd and remaining_today_usd), the CoinFello Wallet via Privy "
             "address (the address to send funds to, on any EVM network), and "
             "how to sign in when not connected. Check access before preparing a trade: "
             "a read_only session is refused, and `next` says how to upgrade.",
@@ -344,10 +418,10 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_balances",
         _schema(
             "coinfello_balances",
-            "Spendable token balances of the signed-in CoinFello automation wallet, "
-            "sorted by USD value, with a totalValueUsd. DeFi positions are separate: "
-            "use coinfello_positions.",
-            {"chain_ids": _CHAIN_IDS},
+            "Spendable token balances of the active wallet (or `account`), sorted by "
+            "USD value, with a totalValueUsd. DeFi positions are separate: use "
+            "coinfello_positions.",
+            {"chain_ids": _CHAIN_IDS, "account": _ACCOUNT},
         ),
         _read("get_balances"),
     ),
@@ -355,10 +429,10 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_positions",
         _schema(
             "coinfello_positions",
-            "Every position of the CoinFello automation wallet in three sections: "
+            "Every position of the active wallet (or `account`) in three sections: "
             "defi (LP, lending, staking), hyperliquid (perps, spot, vaults, resting "
             "orders) and polymarket. One source being down does not fail the others.",
-            {},
+            {"account": _ACCOUNT},
         ),
         _read("get_positions"),
     ),
@@ -366,9 +440,9 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_lp_positions",
         _schema(
             "coinfello_lp_positions",
-            "Liquidity-pool positions of the CoinFello automation wallet with their "
+            "Liquidity-pool positions of the active wallet (or `account`) with their "
             "price ranges and unclaimed fees, sorted by USD value.",
-            {},
+            {"account": _ACCOUNT},
         ),
         _read("get_lp_positions"),
     ),
@@ -376,9 +450,9 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_open_orders",
         _schema(
             "coinfello_open_orders",
-            "Resting Hyperliquid orders (TP/SL and limits) of the CoinFello "
-            "automation wallet.",
-            {},
+            "Resting Hyperliquid orders (TP/SL and limits) of the active wallet "
+            "(or `account`).",
+            {"account": _ACCOUNT},
         ),
         _read("get_open_orders"),
     ),
@@ -386,13 +460,14 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_activity",
         _schema(
             "coinfello_activity",
-            "Recent activity of the CoinFello automation wallet, newest first: "
+            "Recent activity of the active wallet (or `account`), newest first: "
             "on-chain transactions (use to confirm what actually happened after a "
             "trade) and Hyperliquid fills.",
             {
                 "before": {**_STRING, "description": "nextCursor from a previous call, for older rows"},
                 "chain_ids": _CHAIN_IDS,
                 "fills_since_hours": {**_INT, "description": "How far back to read fills, in hours (default 168)"},
+                "account": _ACCOUNT,
             },
         ),
         _read("get_activity"),
@@ -402,7 +477,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         _schema(
             "coinfello_quote",
             "Quote a swap (same chain) or bridge (different chains) from the "
-            "CoinFello automation wallet, for comparing options. "
+            "active wallet (or `account`), for comparing options. "
             "EXECUTES NOTHING and cannot be executed by reference: to trade, use "
             "coinfello_prepare_swap with the same arguments.",
             {
@@ -412,6 +487,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 "to_token": _TOKEN("to"),
                 "amount": {**_STRING, "description": "Amount in whole tokens, e.g. \"1.5\""},
                 "slippage": {**_NUMBER, "description": "Slippage as a fraction (0.005 = 0.5%, the default)"},
+                "account": _ACCOUNT,
             },
             ("from_chain_id", "from_token", "to_token", "amount"),
         ),
@@ -422,14 +498,15 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         _schema(
             "coinfello_prepare_swap",
             "Step 1 of a swap (same chain) or bridge (different chains) from the "
-            "CoinFello automation wallet: quotes it and stores it as "
+            "active wallet (or `account`): quotes it and stores it as "
             "a single-use intent valid for about two minutes. EXECUTES NOTHING. "
             "Returns intent_id, the summary (amount in, minimum out, bridge, gas "
             "and fees) and a one-line description. Refused up front when the "
             "wallet lacks the source chain's gas token. Check coinfello_balances "
             "(no chain filter) first to find the chain the token is on. Then show "
             "the human the description and call coinfello_execute promptly: "
-            "Hermes asks the human to approve that exact summary.",
+            "Hermes asks the human to approve that exact summary. From a phone "
+            "wallet, the human then also confirms each transaction on the phone.",
             {
                 "from_chain_id": {**_INT, "description": "Source chain ID (where the token is held)"},
                 "from_token": _TOKEN("from"),
@@ -437,6 +514,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 "to_token": _TOKEN("to"),
                 "amount": {**_STRING, "description": "Amount of from_token in whole tokens, e.g. \"1.5\""},
                 "slippage": {**_NUMBER, "description": "Slippage as a fraction (0.005 = 0.5%, the default)"},
+                "account": _ACCOUNT,
             },
             ("from_chain_id", "from_token", "to_token", "amount"),
         ),
@@ -446,7 +524,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_prepare_send",
         _schema(
             "coinfello_prepare_send",
-            "Step 1 of a token send from the CoinFello automation wallet: validates "
+            "Step 1 of a token send from the active wallet (or `account`): validates "
             "recipient, token, amount (against the balance) and gas, and stores it "
             "as a single-use intent valid for about two minutes. EXECUTES NOTHING. "
             "Show the human the description, then call coinfello_execute: Hermes "
@@ -456,6 +534,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 "token": {**_STRING, "description": "Token contract address, or 0x0000000000000000000000000000000000000000 for the chain's gas token"},
                 "amount": {**_STRING, "description": "Amount in whole tokens, e.g. \"25.5\""},
                 "recipient": {**_STRING, "description": "Recipient 0x address, exactly as the human gave it"},
+                "account": _ACCOUNT,
             },
             ("chain_id", "token", "amount", "recipient"),
         ),
@@ -540,6 +619,37 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
             ("tokens",),
         ),
         _prices,
+    ),
+    (
+        "coinfello_accounts",
+        _schema(
+            "coinfello_accounts",
+            "List the human's CoinFello wallets: the CoinFello Wallet via Privy and any "
+            "phone wallets connected with WalletConnect. Each has label, address, kind, "
+            "mode (manual: every transaction needs the human's approval; automation: "
+            "their automations may run on their own within the daily limit), "
+            "modes_supported, status (connected, or disconnected: still readable, but "
+            "trading needs the phone reconnected) and which one is active. Pass an "
+            "address as `account` to the read and trade tools. Read-only: modes and "
+            "removing a wallet are changed only by the human in the CoinFello pane.",
+            {"refresh": {"type": "boolean", "description": "Skip the short cache"}},
+        ),
+        _accounts_list,
+    ),
+    (
+        "coinfello_connect_wallet",
+        _schema(
+            "coinfello_connect_wallet",
+            "Start connecting the human's phone wallet (MetaMask, Rainbow, Trust, Coinbase "
+            "Wallet, Rabby, Zerion, ...) with WalletConnect. Returns a walletconnect_uri, "
+            "wallet links and user_message: send user_message exactly as written. The human "
+            "approves the connection on their phone and signs one message that links the "
+            "wallet to their CoinFello account (it moves no funds); nothing is linked "
+            "without that. With connection_id, reports progress: waiting, linking, signing, "
+            "done (linked lists the addresses), or failed/rejected/expired/cancelled.",
+            {"connection_id": {**_STRING, "description": "connection_id from a previous call, to check on it"}},
+        ),
+        _connect_wallet,
     ),
 )
 
