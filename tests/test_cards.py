@@ -682,7 +682,7 @@ def test_only_the_load_that_reported_last_can_clear_it(server):
     assert cards.note_desktop_unloaded(reloaded) == {"ok": True}  # nothing left to clear
 
 
-@pytest.mark.parametrize("instance", ["", "short", "../../cards/x", "a" * 65, "id with spaces", None, 7, ["x" * 36]])
+@pytest.mark.parametrize("instance", ["", "short", "../../cards/x", "a" * 65, "id with spaces", "abcdefgh\n", None, 7, ["x" * 36]])
 def test_a_malformed_instance_changes_nothing(server, instance):
     before = cards.desktop_path().read_text()
     with pytest.raises(ValueError):
@@ -736,6 +736,18 @@ def test_the_dashboard_lists_a_card_that_went_to_the_pane_while_it_polled(server
     assert out["placement"] == "pane"
     assert seen_mid_post == [[]]  # not the pane's yet: it might land in the chat
     assert [(card["id"], card["placement"]) for card in dashboard.list_cards()] == [(out["card_id"], "pane")]
+
+
+def test_a_posting_record_takes_only_its_placement_from_disk(server, dashboard):
+    # The dashboard's own intents are what keep each Confirm single-use; a disk
+    # copy written before a Confirm must not bring the spent intent back.
+    card_id = "f" * 32
+    cards.save_card({"id": card_id, "created_at": time.time(), "placement": "pane", "intents": {"spent": {}}})
+    dashboard._cards[card_id] = {"id": card_id, "created_at": time.time(), "placement": cards.POSTING, "intents": {}}
+    dashboard._prune()
+    held = dashboard._cards[card_id]
+    assert held["placement"] == "pane"
+    assert held["intents"] == {}
 
 
 def test_the_dashboard_never_lists_a_card_posted_in_the_chat(server, dashboard):

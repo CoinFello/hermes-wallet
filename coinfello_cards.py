@@ -79,7 +79,7 @@ _NOT_IN_PANE = frozenset({"chat", POSTING})
 #: it counts as off: a hidden window's timers may run a minute or two late.
 DESKTOP_SEEN_TTL_SECONDS = 3 * 60
 #: A load of the desktop half names itself with a random UUID.
-_INSTANCE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+_INSTANCE_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 
 class Card(NamedTuple):
@@ -272,7 +272,7 @@ def desktop_path() -> Path:
 
 def _instance(value: Any) -> str:
     instance = value if isinstance(value, str) else ""
-    if not _INSTANCE_RE.match(instance):
+    if not _INSTANCE_RE.fullmatch(instance):
         raise ValueError("Unknown desktop instance.")
     return instance
 
@@ -443,8 +443,14 @@ def _load_disk() -> None:
             record = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(record, dict) and record.get("id") == card_id:
+        if not isinstance(record, dict) or record.get("id") != card_id:
+            continue
+        if held is None:
             _cards[card_id] = record
+        elif isinstance(record.get("placement"), str):
+            # Only the placement: a held record's intents are what keeps each
+            # Confirm single-use, and the disk copy may predate a Confirm.
+            held["placement"] = record["placement"]
 
 
 def _prune() -> None:
