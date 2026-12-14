@@ -350,3 +350,23 @@ def card_execute(card_id: str, body: CardExecuteBody):
 @router.post("/cards/{card_id}/dismiss")
 def card_dismiss(card_id: str):
     return _safe(lambda: cards.dismiss_card(card_id))
+
+
+# -- the desktop half reports itself loaded ---------------------------------------
+# A card is drawn (in the chat or the pane) only while it is; otherwise the
+# agent gets the card's text. The body is the load's own id; the backend
+# stamps the time, and nothing else is read from it.
+
+
+class DesktopBody(BaseModel):
+    instance: str
+
+
+@router.post("/desktop/loaded")
+def desktop_loaded(body: DesktopBody):
+    return _safe(lambda: cards.note_desktop_loaded(body.instance))
+
+
+@router.post("/desktop/unloaded")
+def desktop_unloaded(body: DesktopBody):
+    return _safe(lambda: cards.note_desktop_unloaded(body.instance))

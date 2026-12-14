@@ -29,6 +29,8 @@ import coinfello_earn as earn
 
 ROOT = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
+#: The id one load of the desktop half reports itself with (a random UUID).
+DESKTOP = "0f1e2d3c-4b5a-4968-8776-655443322110"
 
 
 @pytest.fixture
@@ -39,6 +41,9 @@ def server(mock_mcp, isolated_state, monkeypatch, tmp_path):
     mock_mcp.mock_state.update(cards=True, actions=True, embed_scopes=("swap", "earn"))
     cards.reset_for_tests()
     monkeypatch.setattr(cards, "cards_dir", lambda: tmp_path / "cards")
+    # The desktop half is loaded unless a test says otherwise: the Earn view
+    # lives in its pane.
+    cards.note_desktop_loaded(DESKTOP)
     monkeypatch.setattr(cards, "_announce", lambda card_id: True)
     monkeypatch.setattr(cards, "_surface_reader", None)
     monkeypatch.setattr(cards, "_poster", None, raising=False)
@@ -255,6 +260,22 @@ def test_other_surfaces_keep_the_cards_text(server, surface):
     assert out["text"] == "Deposit into a yield: enter its id."
     assert _calls(server)[-1] == ("show_earn_deposit_card", {"yield_id": "y-1"})
     assert earn.pending_request() is None
+
+
+def test_without_the_desktop_half_earn_keeps_the_cards_text(server):
+    # The Earn view lives in the desktop half's pane: with the half off there
+    # is nothing to open it, so the agent gets the deposit card's text, as on
+    # any other surface, and no request is left waiting for a pane.
+    posted = []
+    cards.bind_host(FakeCtx(lambda card: posted.append(card) or {"ok": True, "status": "queued"}))
+    cards.note_desktop_unloaded(DESKTOP)
+    out = _show({"yield_id": "y-1"})
+    assert out["placement"] == "none" and out["card"] == "earn_deposit"
+    assert out["note"] == cards.DESKTOP_OFF_NOTE
+    assert out["text"] == "Deposit into a yield: enter its id."
+    assert "view" not in out and "request_id" not in out
+    assert earn.pending_request() is None and server.announced == []
+    assert posted == [] and cards.list_cards() == []
 
 
 def test_an_older_server_shows_the_yield_card_instead(server):

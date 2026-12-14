@@ -2,13 +2,15 @@
 
 The model calls ``coinfello_show_card``. The plugin calls the server's
 ``show_<card>_card`` with the stored session (never a token from the model)
-and keeps the raw CallToolResult as a card record. On Hermes desktop it posts
-the card into the chat (``ctx.post_card``, a ``coinfello-card`` directive the
-desktop half draws); when Hermes cannot post it, it tells the pane instead
+and keeps the raw CallToolResult as a card record. On Hermes desktop, while
+the desktop half reports itself loaded, it posts the card into the chat
+(``ctx.post_card``, a ``coinfello-card`` directive the desktop half draws);
+when Hermes cannot post it, it tells the pane instead
 (``plugin.coinfello.card.shown``). Either way the desktop half mounts the
 card's HTML in a sandboxed frame and relays the MCP Apps bridge, and the
 result tells the model where the card went. Every other surface (Telegram,
-CLI, ...) gets the card's full text instead.
+CLI, ...), and desktop without the desktop half, gets the card's full text
+instead.
 
 What a card may do is decided here and again in the pane (``desktop/plugin.js``
 keeps the same tables): its own refresh tool, a few named reads and
@@ -68,6 +70,16 @@ MAX_CHAT_CARDS = 300
 INLINE_DIRECTIVE = "coinfello-card"
 #: Hermes refuses a posted card whose text is longer.
 POST_TEXT_MAX = 2000
+#: A record's placement while Hermes has not answered its post yet. It turns
+#: into ``chat`` or ``pane``; the pane lists neither ``posting`` nor ``chat``.
+POSTING = "posting"
+_NOT_IN_PANE = frozenset({"chat", POSTING})
+#: The desktop half reports itself loaded when it registers and then once a
+#: minute (desktop/plugin.js, DESKTOP_BEAT_MS). Without a report this recent
+#: it counts as off: a hidden window's timers may run a minute or two late.
+DESKTOP_SEEN_TTL_SECONDS = 3 * 60
+#: A load of the desktop half names itself with a random UUID.
+_INSTANCE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 
 class Card(NamedTuple):
@@ -196,6 +208,15 @@ NO_CARD_NOTE = (
     "No card can be shown on this surface ({surface}): `text` is the whole "
     "answer, so include its items."
 )
+DESKTOP_OFF_NOTE = (
+    "No card can be shown: CoinFello's desktop half is not running in this "
+    "Hermes desktop, so there is no card and no Confirm button on screen. "
+    "`text` is the whole answer: include its items, and act on it with your "
+    "own tools as usual (coinfello_execute asks the human in Hermes first). "
+    "For live cards in the chat, the human turns CoinFello on under "
+    "Capabilities → Plugins, then runs Reload desktop plugins from the "
+    "command palette (Ctrl+K, or Cmd+K on macOS)."
+)
 
 
 class CardRefused(ValueError):
@@ -232,6 +253,69 @@ def session_surface() -> str:
     except Exception:
         return ""
     return surface if isinstance(surface, str) else ""
+
+
+# -- the desktop half -------------------------------------------------------------
+# Only the desktop half (desktop/plugin.js) draws a card, in the chat's row or
+# in the pane, and it is opt-in. Without it a posted card is its row's plain
+# text, cut to fit and with no Confirm, so the agent gets the card's whole
+# text instead. It reports itself through the dashboard API, a separate
+# module from the agent tools (and with turn isolation a separate process),
+# so the report is a small file beside the card records. The report only
+# picks between drawing a card and giving the agent its text: the backend
+# stamps the time itself and keeps nothing a card or a tool acts on.
+
+def desktop_path() -> Path:
+    """``<hermes home>/coinfello/desktop.json``, beside the card records."""
+    return cards_dir().parent / "desktop.json"
+
+
+def _instance(value: Any) -> str:
+    instance = value if isinstance(value, str) else ""
+    if not _INSTANCE_RE.match(instance):
+        raise ValueError("Unknown desktop instance.")
+    return instance
+
+
+def _desktop_report() -> dict:
+    try:
+        report = json.loads(desktop_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return report if isinstance(report, dict) else {}
+
+
+def note_desktop_loaded(instance: Any) -> dict:
+    """The desktop half's load ``instance`` is running (its register, then a
+    beat a minute)."""
+    instance = _instance(instance)
+    path = desktop_path()
+    with _lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps({"instance": instance, "seen_at": time.time()}))
+        os.chmod(temp, 0o600)
+        temp.replace(path)
+    return {"ok": True}
+
+
+def note_desktop_unloaded(instance: Any) -> dict:
+    """The desktop half's load ``instance`` was disposed (turned off, or
+    reloaded). Only the load that reported last clears the report: a reload's
+    new load may report before the old one's goodbye arrives."""
+    instance = _instance(instance)
+    with _lock:
+        if _desktop_report().get("instance") == instance:
+            desktop_path().unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def desktop_loaded() -> bool:
+    """Whether the desktop half reported itself in the last three minutes."""
+    seen_at = _desktop_report().get("seen_at")
+    if not isinstance(seen_at, (int, float)) or isinstance(seen_at, bool):
+        return False
+    return 0 <= time.time() - seen_at <= DESKTOP_SEEN_TTL_SECONDS
 
 
 def _announce(card_id: str) -> bool:
@@ -339,13 +423,21 @@ def _delete(card_id: str) -> None:
 
 
 def _load_disk() -> None:
+    """Read the records this copy of the module does not hold, and read again
+    the ones it holds as still posting: the dashboard's copy shares records
+    with the agent's only through disk, and the agent's writes the placement
+    once Hermes answers. Every other record changes only through the copy
+    that serves its card, so it is not read again."""
     try:
         paths = list(cards_dir().glob("*.json"))
     except OSError:
         return
     for path in paths:
         card_id = path.stem
-        if not _ID_RE.match(card_id) or card_id in _cards:
+        if not _ID_RE.match(card_id):
+            continue
+        held = _cards.get(card_id)
+        if held is not None and held.get("placement") != POSTING:
             continue
         try:
             record = json.loads(path.read_text())
@@ -360,8 +452,8 @@ def _prune() -> None:
         _load_disk()
         for card_id in [k for k, v in _cards.items() if _expired(v)]:
             _delete(card_id)
-        pane = [record for record in _cards.values() if record.get("placement") != "chat"]
-        chat = [record for record in _cards.values() if record.get("placement") == "chat"]
+        pane = [record for record in _cards.values() if record.get("placement") not in _NOT_IN_PANE]
+        chat = [record for record in _cards.values() if record.get("placement") in _NOT_IN_PANE]
         extra = _oldest_beyond(pane, MAX_CARDS) + _oldest_beyond(chat, MAX_CHAT_CARDS)
         for record in extra:
             _delete(record["id"])
@@ -398,9 +490,9 @@ def get_card(card_id: str) -> dict:
 
 def list_cards() -> list[dict]:
     """The pane's live cards, newest first, without their payloads. A card
-    posted in the chat is drawn there only: a second live copy in the pane
-    would offer a second Confirm and go stale. Records written before cards
-    could be posted have no placement and are the pane's."""
+    posted in the chat (or still being posted) is drawn there only: a second
+    live copy in the pane would offer a second Confirm and go stale. Records
+    written before cards could be posted have no placement and are the pane's."""
     _prune()
     with _lock:
         records = sorted(_cards.values(), key=lambda r: r.get("created_at") or 0, reverse=True)
@@ -415,7 +507,7 @@ def list_cards() -> list[dict]:
             "placement": record.get("placement") or "pane",
         }
         for record in records
-        if record.get("placement") != "chat"
+        if record.get("placement") not in _NOT_IN_PANE
     ]
 
 
@@ -604,7 +696,9 @@ def _earn_on_desktop(arguments: Any, *, session_id: str) -> dict | None:
 
 def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface: str | None = None) -> dict:
     """Call ``show_<card>_card``; on desktop, store it and post it into the
-    chat, or hand it to the pane when Hermes cannot post it.
+    chat, or hand it to the pane when Hermes cannot post it. Desktop without
+    the desktop half gets the card's text, like every other surface: nothing
+    there could draw it.
 
     ``earn_deposit`` on desktop opens the pane's Earn view instead, when the
     server has it (see ``_earn_on_desktop``)."""
@@ -613,7 +707,8 @@ def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface
     if kind is None:
         raise ValueError(f"unknown card {card!r}: one of {', '.join(CARDS)}")
     surface = session_surface() if surface is None else surface
-    if name == "earn_deposit" and surface == "desktop":
+    drawn = surface == "desktop" and desktop_loaded()
+    if name == "earn_deposit" and drawn:
         routed = _earn_on_desktop(arguments, session_id=session_id)
         if routed is not None:
             return routed
@@ -641,17 +736,18 @@ def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface
     if result.get("isError"):
         raise core.ToolError(text or f"{kind.tool} failed without detail")
 
-    if surface != "desktop":
+    if not drawn:
         return {
             "ok": True,
             "card": name,
             "placement": "none",
             "text": text,
-            "note": NO_CARD_NOTE.format(surface=surface or "unknown"),
+            "note": DESKTOP_OFF_NOTE if surface == "desktop" else NO_CARD_NOTE.format(surface=surface or "unknown"),
         }
-    # Saved before the post: the chat's row fetches this record. Marked as a
-    # chat card until Hermes answers (up to 30 s), so the pane does not list
-    # it in the meantime.
+    # Saved before the post: the chat's row may fetch this record as soon as
+    # Hermes takes it. Marked as posting until Hermes answers (up to 30 s), so
+    # the pane does not list it in the meantime and the dashboard's copy
+    # reads the placement written below.
     record = save_card({
         "id": secrets.token_hex(16),
         "card": name,
@@ -663,7 +759,7 @@ def show_card(card: Any, arguments: Any = None, *, session_id: str = "", surface
         "session_id": str(session_id or ""),
         "intents": {},
         "created_at": time.time(),
-        "placement": "chat",
+        "placement": POSTING,
     })
     _own_card_intent(record, result)
     save_card(record)

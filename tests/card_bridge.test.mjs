@@ -18,6 +18,7 @@ const EXPORTS = [
   'cardToolDecision', 'stripSecrets', 'clampCardHeight', 'fitCard', 'isHttpsUrl',
   'createRateLimiter', 'createCardBridge', 'cardInitializeResult',
   'INLINE_CARD_DIRECTIVE', 'INLINE_CARD_MAX_WIDTH', 'inlineCardId', 'inlineCardState', 'shownAtLabel',
+  'DESKTOP_BEAT_MS', 'reportDesktopLoaded',
 ]
 const bridge = new Function(`${source.slice(start, end)}\nreturn { ${EXPORTS.join(', ')} }`)()
 
@@ -404,4 +405,85 @@ test('an inline card is never wider than the card', () => {
   assert.equal(narrow.latched, 520)
   assert.ok(Math.abs(narrow.scale - 300 / 520) < 1e-9)
   assert.deepEqual(inline(300, 300), { layoutWidth: 300, scale: 1, latched: null })
+})
+
+// -- the desktop half says it is loaded --------------------------------------------
+
+function desktopHarness({ rest } = {}) {
+  const calls = []
+  const timers = []
+  const stopped = []
+  const disposers = []
+  const instance = bridge.reportDesktopLoaded({
+    rest: (path, options) => {
+      calls.push([path, options])
+      return rest ? rest(path, options) : Promise.resolve({ ok: true })
+    },
+    onDispose: (callback) => disposers.push(callback),
+    every: (callback, ms) => {
+      timers.push({ callback, ms })
+      return 'timer-1'
+    },
+    stop: (timer) => stopped.push(timer),
+    newId: () => '0f1e2d3c-4b5a-4968-8776-655443322110',
+  })
+  return { instance, calls, timers, stopped, disposers }
+}
+
+test('the desktop half reports itself at register, every minute, and once at dispose', async () => {
+  const { instance, calls, timers, stopped, disposers } = desktopHarness()
+  await settle()
+  const body = { instance: '0f1e2d3c-4b5a-4968-8776-655443322110' }
+  assert.equal(instance, body.instance)
+  assert.deepEqual(calls, [['/desktop/loaded', { method: 'POST', body }]])
+
+  assert.equal(bridge.DESKTOP_BEAT_MS, 60 * 1000)
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].ms, bridge.DESKTOP_BEAT_MS)
+  timers[0].callback()
+  timers[0].callback()
+  await settle()
+  assert.deepEqual(calls.map(([path]) => path), ['/desktop/loaded', '/desktop/loaded', '/desktop/loaded'])
+
+  // Turned off or reloaded: the beat stops and the same load says goodbye.
+  assert.equal(disposers.length, 1)
+  disposers[0]()
+  await settle()
+  assert.deepEqual(stopped, ['timer-1'])
+  assert.deepEqual(calls.at(-1), ['/desktop/unloaded', { method: 'POST', body }])
+  // The report carries the load's id and nothing else: no card, no tool, no time.
+  for (const [, options] of calls) assert.deepEqual(Object.keys(options.body), ['instance'])
+})
+
+test('a report that fails stays quiet and the next beat tries again', async () => {
+  const rejections = []
+  const onRejection = (reason) => rejections.push(reason)
+  process.on('unhandledRejection', onRejection)
+  try {
+    let attempt = 0
+    const { calls, timers, disposers } = desktopHarness({
+      rest: () => {
+        attempt += 1
+        if (attempt === 1) throw new Error('backend not up yet')
+        if (attempt === 2) return Promise.reject(new Error('timeout'))
+        return Promise.resolve({ ok: false, error: 'disk full', kind: 'server' })
+      },
+    })
+    timers[0].callback()
+    timers[0].callback()
+    disposers[0]()
+    await settle()
+    await settle()
+    assert.equal(calls.length, 4)
+    assert.deepEqual(rejections, [])
+  } finally {
+    process.off('unhandledRejection', onRejection)
+  }
+})
+
+test('every load reports itself with its own id', () => {
+  const first = bridge.reportDesktopLoaded({ rest: async () => ({ ok: true }), onDispose: () => {}, every: () => 0, stop: () => {} })
+  const second = bridge.reportDesktopLoaded({ rest: async () => ({ ok: true }), onDispose: () => {}, every: () => 0, stop: () => {} })
+  assert.match(first, /^[0-9a-f-]{36}$/)
+  assert.notEqual(first, second)
 })

@@ -34,6 +34,13 @@ const tables = new Function(body + '\\nreturn { tools: CARD_TOOLS, always: CARD_
 console.log(JSON.stringify(tables))
 """
 
+BEAT_DUMP = """
+const fs = require('fs')
+const source = fs.readFileSync(process.argv[1], 'utf8')
+const body = source.slice(source.indexOf('/* card-bridge:start */'), source.indexOf('/* card-bridge:end */'))
+console.log(JSON.stringify(new Function(body + '\\nreturn DESKTOP_BEAT_MS')()))
+"""
+
 INLINE_DUMP = """
 const fs = require('fs')
 const source = fs.readFileSync(process.argv[1], 'utf8')
@@ -132,3 +139,32 @@ def test_the_backends_expired_refusal_reads_as_expired_in_the_chat(monkeypatch, 
     pattern = _expired_pattern(PLUGIN_JS.read_text(encoding="utf-8"))
     assert pattern.search(str(expired.value)), str(expired.value)
     assert not pattern.search(str(unknown.value)), str(unknown.value)
+
+
+@needs_node
+def test_the_desktop_beat_fits_well_inside_the_backends_window():
+    # A hidden Hermes window may run its timers late (Chromium throttles
+    # them to about once a minute): two late beats must not read as "off".
+    run = subprocess.run(
+        [NODE, "-e", BEAT_DUMP, str(PLUGIN_JS)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    beat_ms = json.loads(run.stdout)
+    assert cards.DESKTOP_SEEN_TTL_SECONDS * 1000 >= 3 * beat_ms
+
+
+def test_register_reports_the_desktop_half_loaded():
+    # The backend posts a card, or hands it to the pane, only while the
+    # desktop half reports itself; register is where it starts.
+    source = PLUGIN_JS.read_text(encoding="utf-8")
+    register = source[source.index("  register(ctx) {"):]
+    assert re.search(r"reportDesktopLoaded\(\{\s*rest: \(path, options\) => ctx\.rest\(path, options\),"
+                     r"\s*onDispose: \(callback\) => ctx\.onDispose\(callback\)", register)
+
+
+def test_the_desktop_report_paths_are_the_backends_routes():
+    api = (ROOT / "dashboard" / "plugin_api.py").read_text(encoding="utf-8")
+    source = PLUGIN_JS.read_text(encoding="utf-8")
+    assert "rest(`/desktop/${state}`" in source
+    assert "report('loaded')" in source and "report('unloaded')" in source
+    assert '@router.post("/desktop/loaded")' in api and '@router.post("/desktop/unloaded")' in api

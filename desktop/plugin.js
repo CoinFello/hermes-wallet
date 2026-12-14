@@ -18,7 +18,8 @@
  * each in a sandboxed frame, with the MCP Apps bridge answered here (see "MCP
  * App cards" below). On a Hermes that can post cards they appear in the chat,
  * under the agent's reply (the coinfello-card transcript directive);
- * otherwise at the top of the pane.
+ * otherwise at the top of the pane. Both need this half loaded, which it
+ * reports to the backend (reportDesktopLoaded).
  *
  * All data flows through the plugin's Python backend at
  * /api/plugins/coinfello — this file never sees the session token.
@@ -2305,13 +2306,15 @@ function Settings({ ctx, status, accounts, refresh, onBack, onSignOut, message, 
 // -- MCP App cards: the host half of the MCP Apps bridge -------------------------
 //
 // The agent's coinfello_show_card stores a card record in the backend. On
-// Hermes desktop the backend posts it into the chat as the coinfello-card
-// directive (attrs: the record id), which InlineCard draws in the transcript;
-// when Hermes cannot post it, the backend emits plugin.coinfello.card.shown
-// and the pane lists it instead. Either way the card fetches /cards/{id} (a
-// ready data: document with its CSP, the tool input and the raw tool result),
-// mounts it in a SandboxedFrame (allow-scripts only: opaque origin, no
-// storage, no popups) and answers the card's JSON-RPC.
+// Hermes desktop, while this half reports itself loaded (reportDesktopLoaded),
+// the backend posts it into the chat as the coinfello-card directive (attrs:
+// the record id), which InlineCard draws in the transcript; when Hermes
+// cannot post it, the backend emits plugin.coinfello.card.shown and the pane
+// lists it instead. Without the report the agent gets the card's text.
+// Either way the card fetches /cards/{id} (a ready data: document with its
+// CSP, the tool input and the raw tool result), mounts it in a
+// SandboxedFrame (allow-scripts only: opaque origin, no storage, no popups)
+// and answers the card's JSON-RPC.
 //
 // Everything between the card-bridge markers is plain JavaScript with no
 // React or SDK import, so tests/card_bridge.test.mjs can run it under node.
@@ -2607,6 +2610,40 @@ function shownAtLabel(createdAtSeconds, now = Date.now(), locale) {
     shown.getFullYear() === today.getFullYear() && shown.getMonth() === today.getMonth() && shown.getDate() === today.getDate()
   if (sameDay) return `Shown ${time}`
   return `Shown ${new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(shown)}, ${time}`
+}
+
+// The backend posts a card into the chat, or hands it to the pane, only
+// while this half is loaded: without it Hermes shows a posted card's row as
+// plain text, cut short and with no Confirm, so the agent gets the card's
+// whole text instead. This half says so at register, then once a minute
+// (the backend counts it as off three minutes after the last one), and says
+// goodbye at dispose. Each load has its own id, so the old load's goodbye
+// in a reload cannot clear the new load's report. The report carries
+// nothing else: it picks text or card, and never reaches a tool.
+const DESKTOP_BEAT_MS = 60 * 1000
+
+function reportDesktopLoaded({
+  rest,
+  onDispose,
+  every = (callback, ms) => setInterval(callback, ms),
+  stop = (timer) => clearInterval(timer),
+  newId = () => crypto.randomUUID(),
+}) {
+  const instance = newId()
+  const report = (state) =>
+    Promise.resolve()
+      .then(() => rest(`/desktop/${state}`, { method: 'POST', body: { instance } }))
+      .catch(() => {
+        // Nothing for the person to see: a report that does not land leaves
+        // the agent getting the card's text, and the next beat tries again.
+      })
+  report('loaded')
+  const timer = every(() => report('loaded'), DESKTOP_BEAT_MS)
+  onDispose(() => {
+    stop(timer)
+    report('unloaded')
+  })
+  return instance
 }
 /* card-bridge:end */
 
@@ -4119,6 +4156,11 @@ export default {
   name: 'CoinFello',
   register(ctx) {
     installStyles(ctx)
+    // Cards are drawn only while this half reports itself (see reportDesktopLoaded).
+    reportDesktopLoaded({
+      rest: (path, options) => ctx.rest(path, options),
+      onDispose: (callback) => ctx.onDispose(callback),
+    })
     ctx.register({
       id: 'pane',
       area: 'panes',

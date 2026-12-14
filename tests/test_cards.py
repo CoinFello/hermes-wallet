@@ -35,6 +35,8 @@ import coinfello_trades as trades
 from coinfello_mcp import CLIENT_INFO, USER_AGENT, CoinFelloMCP, MCPError
 
 INTENT = "66666666-6666-6666-6666-666666666666"
+#: The id one load of the desktop half reports itself with (a random UUID).
+DESKTOP = "0f1e2d3c-4b5a-4968-8776-655443322110"
 _REAL_ANNOUNCE = cards._announce
 
 
@@ -48,6 +50,9 @@ def server(mock_mcp, isolated_state, monkeypatch, tmp_path):
         trades._intents.clear()
     cards.reset_for_tests()
     monkeypatch.setattr(cards, "cards_dir", lambda: tmp_path / "cards")
+    # The desktop half is loaded unless a test says otherwise: it is what
+    # draws a card, in the chat or the pane.
+    cards.note_desktop_loaded(DESKTOP)
     announced: list[str] = []
     monkeypatch.setattr(cards, "_announce", lambda card_id: announced.append(card_id) or True)
     mock_mcp.announced = announced
@@ -562,6 +567,188 @@ def test_posting_carries_no_money_path(server):
     preview = cards.card_call(card_id, "execute_intent", {"intent_id": INTENT})["confirm"]
     assert cards.card_execute(card_id, preview["confirm_id"])["tool"] == "execute_intent"
     assert _calls(server)[-1] == ("execute_intent", {"intent_id": INTENT})
+
+
+# -- the desktop half: only it draws a card -------------------------------------------
+# It is opt-in (Capabilities -> Plugins). Without it, Hermes desktop shows a
+# posted card's row as plain text, cut at 2000 characters and without a
+# Confirm, and there is no pane: the agent must get the whole text instead.
+
+def _stale_beat(age):
+    cards.desktop_path().write_text(json.dumps({"instance": DESKTOP, "seen_at": time.time() - age}))
+
+
+DESKTOP_OFF = {
+    "never loaded": lambda: cards.desktop_path().unlink(),
+    "turned off": lambda: cards.note_desktop_unloaded(DESKTOP),
+    "no beat for three minutes": lambda: _stale_beat(cards.DESKTOP_SEEN_TTL_SECONDS + 1),
+}
+
+
+@pytest.mark.parametrize("how", list(DESKTOP_OFF))
+@pytest.mark.parametrize("answer", [queued, refused("consent_required"), "no post_card"])
+def test_desktop_without_the_desktop_half_gets_the_full_text_and_no_card(server, broadcasts, tmp_path, how, answer):
+    if answer == "no post_card":
+        cards.bind_host(FakeCtx(session_surface="desktop"))
+        poster = None
+    else:
+        poster = _bind(answer)
+    DESKTOP_OFF[how]()
+    assert cards.desktop_loaded() is False
+
+    out = _ask()
+    assert out["placement"] == "none" and "card_id" not in out and "posted" not in out
+    assert out["note"] == cards.DESKTOP_OFF_NOTE
+    assert "USDC on Base: $1,000.00" in out["text"]
+    # Nothing posted (its row would be plain text), nothing for a pane that
+    # is not there, and no record a row or the pane could mount.
+    assert poster is None or poster.calls == []
+    assert broadcasts == []
+    assert cards.list_cards() == [] and cards._cards == {}
+    assert list((tmp_path / "cards").glob("*.json")) == []
+
+
+def test_without_the_desktop_half_the_note_promises_no_card_and_no_confirm():
+    note = cards.DESKTOP_OFF_NOTE
+    assert "include its items" in note
+    assert "no Confirm button" in note
+    # The agent may act on a quote shown as text, through Hermes's approval.
+    assert "coinfello_execute asks the human in Hermes first" in note
+    assert "do not also call coinfello_execute" not in note
+    assert "Capabilities → Plugins" in note and "Reload desktop plugins" in note
+    for promise in ("posted in this chat", "appears right after your reply", "shows every row", "pane"):
+        assert promise not in note
+
+
+def test_a_quote_without_the_desktop_half_leaves_nothing_to_confirm(server):
+    _prepare_bridge()
+    poster = _bind(queued)
+    cards.note_desktop_unloaded(DESKTOP)
+    out = _ask("quote", {"intent_id": INTENT})
+    assert out["placement"] == "none" and f"intent {INTENT}" in out["text"]
+    assert poster.calls == [] and cards._cards == {}
+    # The intent stays the agent's to run through coinfello_execute and
+    # Hermes's approval prompt; no card holds it.
+    assert trades.recall_intent(INTENT) is not None
+    assert "execute_intent" not in [name for name, _ in _calls(server)]
+
+
+def test_the_desktop_half_counts_as_loaded_for_three_minutes_after_a_beat(server):
+    assert cards.DESKTOP_SEEN_TTL_SECONDS == 3 * 60
+    assert cards.desktop_loaded() is True
+    _stale_beat(cards.DESKTOP_SEEN_TTL_SECONDS - 5)
+    assert cards.desktop_loaded() is True
+    assert _show()["placement"] == "pane"
+    _stale_beat(cards.DESKTOP_SEEN_TTL_SECONDS + 1)
+    assert cards.desktop_loaded() is False
+    assert _show()["placement"] == "none"
+    # A beat stamped in the future (the clock moved back) is not trusted.
+    _stale_beat(-60)
+    assert cards.desktop_loaded() is False
+    # The next beat counts again.
+    cards.note_desktop_loaded(DESKTOP)
+    assert cards.desktop_loaded() is True
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"seen_at": "now"}', '{"seen_at": true}',
+                                     '{"instance": "x"}', '{"seen_at": NaN}', '{"seen_at": Infinity}'])
+def test_an_unreadable_report_reads_as_not_loaded(server, content):
+    cards.desktop_path().write_text(content)
+    assert cards.desktop_loaded() is False
+
+
+def test_a_beat_stores_the_backends_own_time_and_nothing_else(server):
+    before = time.time()
+    assert cards.note_desktop_loaded(DESKTOP) == {"ok": True}
+    path = cards.desktop_path()
+    stored = json.loads(path.read_text())
+    assert set(stored) == {"instance", "seen_at"}
+    assert stored["instance"] == DESKTOP and before <= stored["seen_at"] <= time.time()
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert path.parent == cards.cards_dir().parent  # <hermes home>/coinfello/desktop.json
+    assert path.name == "desktop.json"
+
+
+def test_only_the_load_that_reported_last_can_clear_it(server):
+    # "Reload desktop plugins" disposes the old load and registers a new one;
+    # the old load's goodbye may arrive after the new load's hello.
+    reloaded = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
+    cards.note_desktop_loaded(reloaded)
+    assert cards.note_desktop_unloaded(DESKTOP) == {"ok": True}
+    assert cards.desktop_loaded() is True
+    cards.note_desktop_unloaded(reloaded)
+    assert cards.desktop_loaded() is False
+    assert not cards.desktop_path().exists()
+    assert cards.note_desktop_unloaded(reloaded) == {"ok": True}  # nothing left to clear
+
+
+@pytest.mark.parametrize("instance", ["", "short", "../../cards/x", "a" * 65, "id with spaces", None, 7, ["x" * 36]])
+def test_a_malformed_instance_changes_nothing(server, instance):
+    before = cards.desktop_path().read_text()
+    with pytest.raises(ValueError):
+        cards.note_desktop_loaded(instance)
+    with pytest.raises(ValueError):
+        cards.note_desktop_unloaded(instance)
+    assert cards.desktop_path().read_text() == before
+
+
+def test_the_dashboards_copy_reports_and_the_agents_copy_reads(server, dashboard):
+    # Two copies of this module share the report only through disk, like
+    # the card records: the dashboard's says so, the agent's decides by it.
+    _bind(queued)
+    cards.note_desktop_unloaded(DESKTOP)
+    assert _ask()["placement"] == "none"
+    dashboard.note_desktop_loaded(DESKTOP)
+    assert _ask()["placement"] == "chat"
+    dashboard.note_desktop_unloaded(DESKTOP)
+    assert _ask()["placement"] == "none"
+
+
+# -- the dashboard's own copy of this module ---------------------------------------------
+
+@pytest.fixture
+def dashboard(server, monkeypatch, tmp_path):
+    """``coinfello_cards`` as the dashboard imports it: a second module with its
+    own memory, sharing only the disk with the agent's copy under test."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "coinfello_cards.py"
+    spec = importlib.util.spec_from_file_location("coinfello_cards_dashboard_copy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "cards_dir", lambda: tmp_path / "cards")
+    return module
+
+
+def test_the_dashboard_lists_a_card_that_went_to_the_pane_while_it_polled(server, dashboard, broadcasts):
+    # The pane polls /cards every 20 s. A poll while the post is in flight
+    # reads the record before its placement is known; the "pane" written
+    # after Hermes refuses the post must still reach the dashboard's copy.
+    seen_mid_post = []
+
+    def refuse_after_a_poll(card):
+        seen_mid_post.append(dashboard.list_cards())
+        return {"ok": False, "error": "consent_required"}
+
+    _bind(refuse_after_a_poll)
+    out = _ask()
+    assert out["placement"] == "pane"
+    assert seen_mid_post == [[]]  # not the pane's yet: it might land in the chat
+    assert [(card["id"], card["placement"]) for card in dashboard.list_cards()] == [(out["card_id"], "pane")]
+
+
+def test_the_dashboard_never_lists_a_card_posted_in_the_chat(server, dashboard):
+    seen_mid_post = []
+    _bind(lambda card: seen_mid_post.append(dashboard.list_cards()) or queued(card))
+    out = _ask()
+    assert out["placement"] == "chat" and seen_mid_post == [[]]
+    assert dashboard.list_cards() == []
+    held = dashboard._cards[out["card_id"]]
+    assert held["placement"] == "chat"
+    # A placement that is final is not read again on every poll.
+    dashboard.list_cards()
+    assert dashboard._cards[out["card_id"]] is held
 
 
 # -- secrets ------------------------------------------------------------------
@@ -1190,7 +1377,9 @@ def test_the_agent_is_told_where_cards_go_without_em_dashes(monkeypatch):
     assert "a copy goes to the CoinFello pane and you get the full text" in description
     assert "Read `placement` and `note`" in description
     assert "not inline" not in description
+    assert "and on desktop while CoinFello's desktop half is off, no card can be drawn" in description
     texts = [description, cards.CHAT_NOTE, cards.PANE_NOTE, cards.UNCERTAIN_NOTE, cards.NO_CARD_NOTE,
+             cards.DESKTOP_OFF_NOTE,
              *cards.PANE_REASONS.values(), earn.EARN_NOTE, earn.EARN_FALLBACK_NOTE,
              earn.EARN_DEPOSIT_ROWS_NOTE, earn.WHERE_CHAT, earn.WHERE_PANE]
     assert [text for text in texts if "—" in text] == []
@@ -1251,3 +1440,40 @@ def test_pane_read_only_quote_says_enable_trading(api, server):
     card_id = _show("quote", {"intent_id": INTENT})["card_id"]
     out = api.post(f"{BASE}/cards/{card_id}/call", json={"tool": "prepare_swap", "arguments": {}}).json()
     assert out["ok"] is False and out["needs_trading_access"] is True
+
+
+def test_the_desktop_half_reports_itself_over_http(api, server):
+    _bind(queued)
+    cards.note_desktop_unloaded(DESKTOP)
+    # A time in the body is not read: the backend stamps its own.
+    answer = api.post(f"{BASE}/desktop/loaded", json={"instance": DESKTOP, "seen_at": 4102444800}).json()
+    assert answer == {"ok": True}
+    assert json.loads(cards.desktop_path().read_text())["seen_at"] <= time.time()
+    assert _ask()["placement"] == "chat"
+
+    assert api.post(f"{BASE}/desktop/unloaded", json={"instance": DESKTOP}).json() == {"ok": True}
+    assert _ask()["placement"] == "none"
+
+    refused = api.post(f"{BASE}/desktop/loaded", json={"instance": "../cards/x"}).json()
+    assert refused["ok"] is False
+    assert cards.desktop_loaded() is False
+
+
+def test_the_desktop_report_reaches_no_card_and_no_tool(api, server):
+    # Anything that can call the plugin's API could send this report. It
+    # only picks between drawing a card and giving the agent its text: it
+    # names no card, runs nothing, and the Confirm still needs the card's own
+    # confirmation.
+    _prepare_bridge()
+    card_id = _show("quote", {"intent_id": INTENT})["card_id"]
+    before = list(_calls(server))
+    forged = {"instance": DESKTOP, "card_id": card_id, "tool": "execute_intent",
+              "confirm_id": "x", "arguments": {"intent_id": INTENT}}
+    for state in ("loaded", "unloaded", "loaded"):
+        assert api.post(f"{BASE}/desktop/{state}", json=forged).json() == {"ok": True}
+    assert _calls(server) == before
+    assert set(json.loads(cards.desktop_path().read_text())) == {"instance", "seen_at"}
+    assert INTENT in cards.get_card(card_id)["intents"]
+    with pytest.raises(cards.CardRefused, match="expired"):
+        cards.card_execute(card_id, "x")
+    assert "execute_intent" not in [name for name, _ in _calls(server)]

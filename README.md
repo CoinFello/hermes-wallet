@@ -81,7 +81,7 @@ agent shows appear right in the chat.
 | `coinfello_execute` | Run a prepared intent or a staged Fello action, only after you approve its summary in Hermes |
 | `coinfello_transfer_status` | What a swap/bridge actually delivered: completed, wrong_token, refunded, failed |
 | `coinfello_yields` / `_prices` | Market reads |
-| `coinfello_show_card` | Show a live CoinFello card: posted in the chat on Hermes desktop (in the pane when Hermes cannot post it); other surfaces get its text |
+| `coinfello_show_card` | Show a live CoinFello card: posted in the chat on Hermes desktop (in the pane when Hermes cannot post it); other surfaces, and desktop with the desktop half off, get its text |
 | `coinfello_set_daily_limit` / `_limit_status` | Lower the daily limit, or ask the human to approve a raise |
 
 **Desktop pane** (desktop half of the same package):
@@ -138,7 +138,9 @@ install or enable the plugin, Hermes asks whether CoinFello may **post cards
 in chats** (the `conversation.cards` capability). Allow it. A non-interactive
 install does not grant it; `hermes plugins enable coinfello` asks again.
 Check it with `hermes plugins capabilities coinfello`. Without it, cards
-appear in the pane instead.
+appear in the pane instead. The desktop half draws every card, in the chat
+or the pane, so it has to be on too: while it is off, the agent gets each
+card's full text instead, as on the CLI.
 
 ### Sign in
 
@@ -269,11 +271,12 @@ sign-in card is left out, the pane has its own sign-in).
 
 1. The plugin calls the server's card tool with the stored session, sending
    only the arguments the tool's schema declares, never a session token.
-2. On **Hermes desktop** (`ctx.session_surface() == "desktop"`) the raw
-   result becomes a card record (memory and `<hermes home>/coinfello/cards/`,
-   0600, 24 hours), and the plugin posts it into the chat with Hermes's
-   `ctx.post_card`: a card row holding a `coinfello-card` directive with the
-   record's id, which the desktop half draws right after the agent's reply.
+2. On **Hermes desktop** (`ctx.session_surface() == "desktop"`), while the
+   desktop half is loaded (see below), the raw result becomes a card record
+   (memory and `<hermes home>/coinfello/cards/`, 0600, 24 hours), and the
+   plugin posts it into the chat with Hermes's `ctx.post_card`: a card row
+   holding a `coinfello-card` directive with the record's id, which the
+   desktop half draws right after the agent's reply.
    The row's text (the card's title and text) is what other views of the
    chat, such as the TUI, show instead. When Hermes cannot post it (older
    than 0.23.5, no consent, or a refusal such as its rate limit of 6 cards a
@@ -282,14 +285,29 @@ sign-in card is left out, the pane has its own sign-in).
    `placement` is `chat` (with `posted`: `queued`, `duplicate`, or
    `uncertain` when Hermes could not confirm it, in which case nothing goes
    to the pane), `pane` (with `pane_reason`) or `none`. On every other
-   surface (Telegram, CLI, ...) the agent gets the card's full text and no
-   card is stored.
+   surface (Telegram, CLI, ...), and on desktop while the desktop half is
+   off, the agent gets the card's full text and no card is stored.
 3. The card row, or the pane, fetches `/cards/{id}`: the card's HTML with a
    CSP meta tag and the theme injected, as a `data:` URL, plus the tool input
    and result. It mounts it in a `SandboxedFrame` (`allow-scripts` only:
    opaque origin, no storage, no popups) and answers the card's MCP Apps
    bridge. A row whose record is gone or past its 24 hours says so and asks
    for the card again.
+
+Only the desktop half draws a card, and it is opt-in. Without it, a posted
+card would be its row's plain text, cut at 2000 characters and with no
+Confirm, and there would be no pane. So the desktop half tells the plugin's
+backend it is loaded: `POST /desktop/loaded` with a random id for this load
+when it registers and again every minute, and `POST /desktop/unloaded` when
+Hermes disposes it (turned off, or reloaded). The backend keeps the last
+report in `<hermes home>/coinfello/desktop.json` (0600: that id and the
+backend's own clock time) and counts the desktop half as loaded for three
+minutes after it. Only the load that reported last can clear it, so the old
+load's goodbye in a reload cannot. Before the first report, or three
+minutes after the last, a desktop chat gets the card's text like any other
+surface. A record is written as `posting` until Hermes answers the post,
+and the pane's side reads such a record again until it says `chat` or
+`pane`, so a card that went to the pane is listed there.
 
 What a card may call, checked in the desktop half and again in Python:
 
@@ -448,6 +466,10 @@ override it with the plugin setting `walletconnect_project_id`.
 - `coinfello_execute` runs only intents this Hermes process prepared, once,
   after you approve the server's summary in Hermes.
 - Fast reads (`get_*`) are read-only.
+- The desktop half's loaded report (see Cards) keeps only a random id per
+  load and the time, and only decides whether a card is drawn or the agent
+  gets its text. It names no card, runs no tool and confirms nothing, so a
+  forged one cannot move funds.
 - Cards in the chat: Hermes saves each posted card's text (its title and the
   same text the agent already got as the tool result) in the chat's history.
   The model never sees that text; it sees only that CoinFello posted a card.
@@ -465,7 +487,9 @@ override it with the plugin setting `walletconnect_project_id`.
 ## Privacy and usage data
 
 The plugin sends no telemetry: no analytics SDK, no install id, no heartbeat
-or other request made only to be counted.
+or other request made only to be counted. The desktop half's once-a-minute
+"loaded" report (see Cards) goes only to the plugin's own backend in Hermes,
+never to CoinFello.
 
 It talks to CoinFello's MCP server (`https://app.coinfello.com/api/mcp`), and
 while the desktop pane is open it refreshes status and balances every 30-60
