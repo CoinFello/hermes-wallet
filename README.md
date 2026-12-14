@@ -115,8 +115,11 @@ Screenshots use demo data.
 From the Hermes plugin catalog (once the listing is merged):
 
 ```bash
-hermes plugins install coinfello
+hermes plugins install hermes-wallet
 ```
+
+It asks for `COINFELLO_OAUTH_CLIENT_ID`: type `coinfello-hermes`
+(CoinFello's public sign-in id, not a secret).
 
 From source:
 
@@ -127,6 +130,9 @@ cd hermes-wallet
 hermes plugins enable coinfello    # admits it AND installs its Python deps
 ```
 
+`./install.sh` sets CoinFello's sign-in id (`COINFELLO_OAUTH_CLIENT_ID`) when
+`hermes` is on your PATH.
+
 Restart Hermes. The agent tools appear as `coinfello_*`. The desktop pane
 appears after **Reload desktop plugins** in the command palette (Ctrl+K, or
 Cmd+K on macOS); the desktop half is opt-in and is listed under
@@ -135,10 +141,15 @@ Capabilities → Plugins.
 ### Sign in
 
 ```bash
-# CoinFello's public OAuth client id for this plugin (not a secret; PKCE protects the code)
-echo 'COINFELLO_OAUTH_CLIENT_ID=coinfello-hermes' >> "$(hermes config env-path)"
 hermes auth add coinfello:coinfello
 ```
+
+If Hermes says `COINFELLO_OAUTH_CLIENT_ID` is not set (you skipped the
+question, installed from Hermes desktop, or Hermes was not on your PATH when
+you ran `./install.sh`), or the browser says CoinFello does not know the
+client, run
+`hermes config set COINFELLO_OAUTH_CLIENT_ID coinfello-hermes` once and sign
+in again.
 
 `hermes auth add` opens CoinFello in your browser. Sign in, choose what the
 agent may do (read only, or trade up to a daily limit), and approve. Hermes
@@ -400,6 +411,8 @@ override it with the plugin setting `walletconnect_project_id`.
 ## Security notes
 
 - The plugin stores no credential and reads none: no `.env`, no `auth.json`.
+  `install.sh` sets one non-secret line, `COINFELLO_OAUTH_CLIENT_ID`, through
+  `hermes config set`; it never reads `.env`.
   Hermes holds the CoinFello OAuth grant and attaches it to the plugin's
   requests, only for `app.coinfello.com`. The grant can move funds within the
   daily limit you chose; revoke it with `coinfello_disconnect`, or in the

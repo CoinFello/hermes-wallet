@@ -48,8 +48,12 @@ def test_connect_without_a_grant_gives_the_hermes_command(live):
     result = core.connect()
     assert result["status"] == "sign_in_required"
     assert result["command"] == "hermes auth add coinfello:coinfello"
-    assert "hermes auth add coinfello:coinfello" in result["user_message"]
-    assert "COINFELLO_OAUTH_CLIENT_ID=coinfello-hermes" in result["user_message"]
+    assert result["client_id_env"] == "COINFELLO_OAUTH_CLIENT_ID"
+    assert result["client_id"] == "coinfello-hermes"
+    message = result["user_message"]
+    assert "hermes auth add coinfello:coinfello" in message
+    assert "hermes config set COINFELLO_OAUTH_CLIENT_ID coinfello-hermes" in message
+    assert "env-path" not in message
 
 
 def test_connect_with_a_grant_reports_the_sign_in(live):
@@ -64,6 +68,8 @@ def test_a_lost_grant_flips_the_cached_flag(live):
     with pytest.raises(core.NotSignedIn) as excinfo:
         core.call("get_balances", {})
     assert "hermes auth add coinfello:coinfello" in str(excinfo.value)
+    assert "hermes config set COINFELLO_OAUTH_CLIENT_ID coinfello-hermes" in str(excinfo.value)
+    assert "env-path" not in str(excinfo.value)
     assert not core.signed_in()
 
 

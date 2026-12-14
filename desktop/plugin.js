@@ -1845,7 +1845,7 @@ function closeEmbedTabs() {
 function HermesSignIn({ ctx, status, refresh }) {
   const command = status.sign_in_command || 'hermes auth add coinfello:coinfello'
   const envName = status.client_id_env || 'COINFELLO_OAUTH_CLIENT_ID'
-  const envLine = `echo '${envName}=${status.client_id || 'coinfello-hermes'}' >> "$(hermes config env-path)"`
+  const envLine = `hermes config set ${envName} ${status.client_id || 'coinfello-hermes'}`
 
   useEffect(() => {
     const timer = setInterval(() => refresh(), 5000)
@@ -1875,7 +1875,7 @@ function HermesSignIn({ ctx, status, refresh }) {
         : null,
       jsx('div', {
         className: cn('text-[0.6875rem]', muted),
-        children: `If Hermes says ${envName} is missing, run this first:`,
+        children: `If Hermes says ${envName} is not set, run this first:`,
       }),
       commandRow(envLine, 'Copy client id command'),
       status.sign_in_rejected
