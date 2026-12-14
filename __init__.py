@@ -40,8 +40,9 @@ def register(ctx) -> None:
             "coinfello: loaded outside its package; install as "
             "~/.hermes/plugins/coinfello/"
         )
-    # coinfello_show_card asks which client the turn runs in (desktop draws
-    # the card in the pane; other surfaces get its text).
+    # coinfello_show_card asks which client the turn runs in (desktop posts
+    # the card in the chat, or the pane when Hermes cannot; other surfaces get
+    # its text).
     _cards.bind_host(ctx)
     # WalletConnect reads its (non-secret) project id from plugin settings.
     getter = getattr(ctx, "get_config", None)

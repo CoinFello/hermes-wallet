@@ -1,7 +1,7 @@
 name: coinfello
 label: Hermes Wallet by CoinFello
 kind: standalone
-version: "0.4.0"
+version: "0.5.0"
 author: CoinFello
 homepage: https://github.com/CoinFello/hermes-wallet
 description: >
@@ -12,9 +12,15 @@ description: >
   you approve CoinFello's summary of it in Hermes, inside a daily spending
   limit CoinFello enforces. Sign in once with
   `hermes auth add coinfello:coinfello`; Hermes stores the sign-in and the
-  plugin never sees a token. The desktop wallet pane covers portfolio,
-  activity, swap, send, earn, strategies and settings.
+  plugin never sees a token. On Hermes desktop, CoinFello's live cards
+  appear right in the chat, and the wallet pane covers portfolio, activity,
+  swap, send, earn, strategies and settings.
 requires_hermes: ">=0.23.0"
+# Posting each card the agent shows into the chat (ctx.post_card, Hermes
+# 0.23.5 and later). Without it, or on an older Hermes, cards go to the
+# wallet pane.
+capabilities:
+  - conversation.cards
 provides_tools:
   - coinfello_status
   - coinfello_connect

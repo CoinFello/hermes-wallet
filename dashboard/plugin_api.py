@@ -35,21 +35,27 @@ router = APIRouter()
 
 
 def _safe(action: Callable[[], Any]) -> Any:
-    """Run ``action``; render any failure as ``{"ok": false, "error": ...}``."""
+    """Run ``action``; render any failure as ``{"ok": false, "error": ...,
+    "kind": ...}``. ``kind`` lets a caller pick its state without matching
+    words: ``signed_out``, ``read_only``, ``card`` (a card refused, e.g.
+    expired or unknown) or ``server`` (everything else)."""
     try:
         return action()
     except core.NotSignedIn as exc:
-        return {"ok": False, "error": f"Not signed in to CoinFello. {exc}"}
+        return {"ok": False, "error": f"Not signed in to CoinFello. {exc}", "kind": "signed_out"}
     except core.NeedsTradingAccess:
         return {
             "ok": False,
             "needs_trading_access": True,
             "error": "This session is read-only. Enable trading to send or swap.",
+            "kind": "read_only",
         }
+    except cards.CardRefused as exc:  # a ValueError: caught before the next line
+        return {"ok": False, "error": str(exc), "kind": "card"}
     except (core.MCPError, ValueError, RuntimeError, accounts.wc.WalletError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc), "kind": "server"}
     except Exception as exc:  # plugin contract: never raise out
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "kind": "server"}
 
 
 class ConnectBody(BaseModel):
@@ -344,3 +350,23 @@ def card_execute(card_id: str, body: CardExecuteBody):
 @router.post("/cards/{card_id}/dismiss")
 def card_dismiss(card_id: str):
     return _safe(lambda: cards.dismiss_card(card_id))
+
+
+# -- the desktop half reports itself loaded ---------------------------------------
+# A card is drawn (in the chat or the pane) only while it is; otherwise the
+# agent gets the card's text. The body is the load's own id; the backend
+# stamps the time, and nothing else is read from it.
+
+
+class DesktopBody(BaseModel):
+    instance: str
+
+
+@router.post("/desktop/loaded")
+def desktop_loaded(body: DesktopBody):
+    return _safe(lambda: cards.note_desktop_loaded(body.instance))
+
+
+@router.post("/desktop/unloaded")
+def desktop_unloaded(body: DesktopBody):
+    return _safe(lambda: cards.note_desktop_unloaded(body.instance))

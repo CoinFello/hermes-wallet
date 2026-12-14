@@ -313,4 +313,5 @@ def test_pane_routes_on_todays_server(mock_mcp, isolated_state, monkeypatch, rel
     model = api.get("/api/accounts").json()
     assert model["supported"] is False and model["can_connect_wallet"] is False
     assert api.post("/api/walletconnect/connect").json() == {
-        "ok": False, "error": "Connecting a phone wallet needs a CoinFello server update."}
+        "ok": False, "error": "Connecting a phone wallet needs a CoinFello server update.",
+        "kind": "server"}

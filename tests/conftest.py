@@ -282,7 +282,9 @@ def _card_tool(name, arguments, state=None):
              "nested": {"embedToken": "cfemb_leaked", "token": "USDC"}},
         )
     if name == "show_quote_card":
-        return _card_result("Bridge 0.004186 ETH to POL.", {"kind": "bridge", "intentId": arguments.get("intent_id")})
+        # coinfello-web's formatQuoteCardText ends its figures with the intent line.
+        intent_id = arguments.get("intent_id")
+        return _card_result(f"Bridge 0.004186 ETH to POL.\nintent {intent_id}", {"kind": "bridge", "intentId": intent_id})
     if name == "show_error_card":
         retry = arguments.get("retry_tool")
         return _card_result("Network did not answer.", {
