@@ -20,11 +20,13 @@ raise to Automation Mode is approved by the human in their own browser.
 Hermes may load the plugin twice in one process (package + top-level
 modules); state that both copies must see (the WalletConnect client, phone
 connect jobs, phone executions, intents prepared for a phone) lives in the
-process-wide holder in ``coinfello_wc``.
+process-wide holder in ``coinfello_wc``, one runtime per Hermes home, so a
+gateway serving several profiles never mixes their phones, jobs or accounts.
 """
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 import time
@@ -70,8 +72,14 @@ RECEIPT_SECONDS = 240.0
 RECEIPT_POLL_SECONDS = 3.0
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
-_cache: dict[str, Any] = {"at": 0.0, "data": None}
+#: list_accounts answers, one cache per Hermes home (``wc.home_key()``).
+_caches: dict[str, dict[str, Any]] = {}
 _cache_lock = threading.Lock()
+
+
+def _cache(key: str | None = None) -> dict[str, Any]:
+    """This Hermes home's accounts cache. Call with ``_cache_lock`` held."""
+    return _caches.setdefault(wc.home_key() if key is None else key, {"at": 0.0, "data": None})
 
 
 # -- capabilities --------------------------------------------------------------
@@ -106,23 +114,33 @@ def _chains() -> tuple[int, ...]:
 
 
 class _Store:
+    """The saved WalletConnect sessions of the Hermes home that created the
+    manager. The relay thread calls ``load``/``save`` outside any profile
+    scope, so the creating call's context (its profile scope) is captured here
+    and each call runs in a copy of it: the sessions are read from and written
+    to that profile's plugin state, never to whichever profile is current."""
+
+    def __init__(self) -> None:
+        self._context = contextvars.copy_context()
+
     def load(self):
-        return load_walletconnect_state()
+        return self._context.copy().run(load_walletconnect_state)
 
     def save(self, value):
-        save_walletconnect_state(value)
-
-
-def _on_session_gone(addresses: list[str], reason: str) -> None:
-    invalidate()
+        self._context.copy().run(save_walletconnect_state, value)
 
 
 def manager() -> "wc.WalletConnectManager":
-    """The process's WalletConnect client (created, not yet connected)."""
+    """This Hermes home's WalletConnect client (created, not yet connected)."""
+    key = wc.home_key()
+
+    def on_session_gone(addresses: list[str], reason: str) -> None:
+        invalidate(key)
+
     return wc.get_manager(lambda: wc.WalletConnectManager(
         store=_Store(), project_id=wc.project_id(), chains=_chains(),
-        on_session_gone=_on_session_gone,
-    ))
+        on_session_gone=on_session_gone,
+    ), key=key)
 
 
 def _phone_addresses() -> set[str]:
@@ -139,9 +157,10 @@ def short(address: str) -> str:
     return f"{address[:6]}…{address[-4:]}" if len(address) > 14 else address
 
 
-def invalidate() -> None:
+def invalidate(key: str | None = None) -> None:
+    """Drop the cached accounts of one Hermes home (default: the current one)."""
     with _cache_lock:
-        _cache.update(at=0.0, data=None)
+        _cache(key).update(at=0.0, data=None)
 
 
 def _privy_only() -> dict:
@@ -159,10 +178,12 @@ def fetch_accounts(*, refresh: bool = False) -> dict:
     (cached briefly), or the single CoinFello wallet on older servers."""
     if not supports_accounts():
         return _privy_only()
+    key = wc.home_key()
     with _cache_lock:
-        fresh = _cache["data"] is not None and time.monotonic() - _cache["at"] < ACCOUNTS_TTL_SECONDS
+        cached = _cache(key)
+        fresh = cached["data"] is not None and time.monotonic() - cached["at"] < ACCOUNTS_TTL_SECONDS
         if fresh and not refresh:
-            return _cache["data"]
+            return cached["data"]
     result = core.call("list_accounts", {}, timeout=20.0)
     if not isinstance(result, dict) or not isinstance(result.get("accounts"), list):
         raise RuntimeError(core._text(result))
@@ -172,7 +193,7 @@ def fetch_accounts(*, refresh: bool = False) -> dict:
         default = next((a["address"] for a in accounts if a.get("kind") == KIND_PRIVY), "")
     data = {"accounts": accounts, "default_account": default, "supported": True}
     with _cache_lock:
-        _cache.update(at=time.monotonic(), data=data)
+        _cache(key).update(at=time.monotonic(), data=data)
     return data
 
 
@@ -393,11 +414,8 @@ def cancel_mode_change() -> dict:
 # -- connecting a phone (WalletConnect pairing -> link signature) -----------------
 
 def _shared(name: str, factory: Callable[[], Any]) -> Any:
-    holder = wc._holder()
-    with holder.lock:
-        if not hasattr(holder, name):
-            setattr(holder, name, factory())
-        return getattr(holder, name)
+    """A job table of the current Hermes home, shared by both copies of the plugin."""
+    return wc.table(name, factory)
 
 
 def _connect_jobs() -> dict:
@@ -438,7 +456,7 @@ def start_connect(*, surface: str = "desktop") -> dict:
         ),
     }
     _connect_jobs()[job["id"]] = job
-    threading.Thread(target=_run_connect, args=(job,), name="coinfello-wc-connect", daemon=True).start()
+    core.spawn(_run_connect, job, name="coinfello-wc-connect")
     return _public_connect(job)
 
 
@@ -694,8 +712,7 @@ def start_external(intent_id: str, *, wait: bool) -> dict:
     if wait:
         _run_external(job, entry, mgr)
         return _public_exec(job)
-    threading.Thread(target=_run_external, args=(job, entry, mgr), name="coinfello-wc-execute",
-                     daemon=True).start()
+    core.spawn(_run_external, job, entry, mgr, name="coinfello-wc-execute")
     return _public_exec(job)
 
 

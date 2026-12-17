@@ -13,11 +13,12 @@ holds a token.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 try:  # package import inside Hermes; plain import in tests / standalone use
@@ -45,6 +46,21 @@ except ImportError:  # pragma: no cover
 CAPABILITY_TTL_SECONDS = 10 * 60
 
 _capabilities: dict[str, Any] = {"url": None, "tools": frozenset(), "at": 0.0}
+
+
+def spawn(target: Callable[..., Any], *args: Any, name: str) -> threading.Thread:
+    """Run ``target(*args)`` on a daemon thread IN THE CALLER'S CONTEXT.
+
+    A new thread starts with an empty context, which in Hermes means the
+    process's own profile. Background work (a phone pairing, a phone
+    execution, a sign-out) must keep the profile that started it, so its
+    requests use that profile's CoinFello sign-in and its state lands in
+    that profile's plugin data.
+    """
+    context = contextvars.copy_context()
+    thread = threading.Thread(target=context.run, args=(target, *args), name=name, daemon=True)
+    thread.start()
+    return thread
 
 
 class NotSignedIn(Exception):
@@ -460,7 +476,7 @@ def disconnect(*, wait: bool = True) -> dict:
         ),
     }
     if not wait:
-        threading.Thread(target=_revoke_on_server, name="coinfello-sign-out", daemon=True).start()
+        spawn(_revoke_on_server, name="coinfello-sign-out")
         return result
     error = _revoke_on_server()
     if error:

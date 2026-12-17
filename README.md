@@ -113,7 +113,7 @@ Screenshots use demo data.
 
 ## Install
 
-From the Hermes plugin catalog (once the listing is merged):
+From the Hermes plugin catalog:
 
 ```bash
 hermes plugins install hermes-wallet
