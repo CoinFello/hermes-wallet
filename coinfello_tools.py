@@ -305,7 +305,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
             "Show the CoinFello connection state: whether a session is signed in "
             "and as whom, its access (read_only, or trade with daily_limit_usd, "
             "spent_today_usd and remaining_today_usd), the CoinFello Wallet via Privy "
-            "address (the address to send funds to, on any EVM network), and "
+            "address (the address to send crypto to, on any EVM blockchain), and "
             "how to sign in when not connected. Check access before preparing a trade: "
             "a read_only session is refused, and `next` says how to upgrade.",
             {},
@@ -418,7 +418,8 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_balances",
         _schema(
             "coinfello_balances",
-            "Spendable token balances of the active wallet (or `account`), sorted by "
+            "Spendable crypto balances (tokens, and ETH or each chain's gas coin) of the "
+            "active wallet (or `account`), sorted by "
             "USD value, with a totalValueUsd. DeFi positions are separate: use "
             "coinfello_positions.",
             {"chain_ids": _CHAIN_IDS, "account": _ACCOUNT},
@@ -568,7 +569,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_transfer_status",
         _schema(
             "coinfello_transfer_status",
-            "What a swap or bridge actually delivered, by its source transaction "
+            "What a swap or cross-chain bridge actually delivered, by its source transaction "
             "hash. outcome is pending, completed, wrong_token (it "
             "finished but a different token arrived, e.g. WETH instead of POL), "
             "refunded (nothing arrived; the source token came back) or failed. "
@@ -584,7 +585,8 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
         "coinfello_yields",
         _schema(
             "coinfello_yields",
-            "Yield opportunities for a token (staking, lending, vaults, LP pools), "
+            "Yield opportunities for a crypto token such as ETH or USDC (staking, lending, "
+            "vaults, LP pools), "
             "highest rate first. Rows marked outlier are unusual, not normal returns.",
             {
                 "token": {**_STRING, "description": "Token symbol to deposit, e.g. \"USDC\" or \"ETH\""},
