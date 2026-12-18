@@ -243,10 +243,13 @@ def _load_plugin(monkeypatch):
 
 class _Ctx:
     def __init__(self):
-        self.tools, self.hooks = [], {}
+        self.tools, self.hooks, self.skills = [], {}, {}
 
     def register_tool(self, **kwargs):
         self.tools.append(kwargs["name"])
+
+    def register_skill(self, name, path):
+        self.skills[name] = path
 
     def register_hook(self, name, callback):
         self.hooks[name] = callback

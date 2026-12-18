@@ -1293,6 +1293,9 @@ class _Ctx:
         self.handlers[kwargs["name"]] = kwargs["handler"]
         self.schemas[kwargs["name"]] = kwargs["schema"]
 
+    def register_skill(self, name, path):
+        pass
+
     def register_hook(self, name, callback):
         pass
 

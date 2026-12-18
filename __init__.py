@@ -6,13 +6,15 @@ wallets connected with WalletConnect) to the agent: fast reads
 (balances, positions, prices, yields, quotes) and Fello, CoinFello's DeFi
 agent, which stages on-chain actions for the human to approve.
 
-Wiring goes only through the public plugin API (``ctx.register_tool`` and
-``ctx.register_hook``). The ``pre_tool_call`` hook sends every tool call that
+Wiring goes only through the public plugin API (``ctx.register_tool``,
+``ctx.register_skill`` and ``ctx.register_hook``). The ``pre_tool_call`` hook sends every tool call that
 can move funds (``coinfello_execute``, ``coinfello_chat``) through Hermes'
 human-approval gate, so a model cannot trade without a person approving it.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 try:
     from . import coinfello_cards as _cards
@@ -31,6 +33,10 @@ except ImportError:  # pragma: no cover
 
 
 TOOLSET = "coinfello"
+#: Skills the plugin ships. Hermes lists each as ``coinfello:<name>`` while the
+#: plugin is enabled. ``playbook`` is the order to call the tools in and the
+#: mistakes that cost people money; the tool descriptions stay the reference.
+SKILLS = ("playbook",)
 
 
 def register(ctx) -> None:
@@ -56,6 +62,9 @@ def register(ctx) -> None:
             check_fn=_t.available,
             emoji="🪙",
         )
+    skills = Path(__file__).resolve().parent / "skills"
+    for name in SKILLS:
+        ctx.register_skill(name, skills / name / "SKILL.md")
     ctx.register_hook("pre_tool_call", _require_human_approval)
     # Which model each chat runs on, so CoinFello can warn about models it
     # does not recommend for onchain actions (coinfello_models). Observes
