@@ -725,7 +725,8 @@ _LEDGER_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 )},
                 "nickname": {**_STRING, "description": (
                     "Optional name the human chose for this account, e.g. \"Savings\" "
-                    "(not a number or address). Connecting again with a new one renames it"
+                    "(not a number or address; up to 32 letters, digits, spaces and - _ .). "
+                    "Connecting again with a new one renames it"
                 )},
             },
         ),

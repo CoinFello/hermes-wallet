@@ -19,6 +19,7 @@ Two halves:
 from __future__ import annotations
 
 import json
+import re
 import struct
 import threading
 import time
@@ -356,16 +357,21 @@ def account_for(value: Any) -> dict:
 
 
 NICKNAME_MAX = 32
+#: Letters, digits, spaces and ``-_.``: the nickname is printed in Hermes'
+#: approval prompt, so it cannot carry punctuation that reads as part of it.
+_NICKNAME_RE = re.compile(r"[A-Za-z0-9 _.-]+")
 
 
 def clean_nickname(value: Any, index: int) -> str:
-    """A nickname the human can say later: short, unique, and not mistakable
-    for an account number or an address."""
+    """A nickname the human can say later: short, plain characters, unique,
+    and not mistakable for an account number or an address."""
     name = " ".join(str(value if value is not None else "").split())
     if not name:
         return ""
     if len(name) > NICKNAME_MAX:
         raise ValueError(f"Keep the nickname to {NICKNAME_MAX} characters.")
+    if not _NICKNAME_RE.fullmatch(name):
+        raise ValueError("Use only letters, digits, spaces and - _ . in a nickname.")
     if name.isdigit() or name.lower().startswith("0x"):
         raise ValueError("Pick a nickname that is not a number or an address, like \"Savings\".")
     for account in saved_accounts():
@@ -454,29 +460,57 @@ def connect(args: dict) -> dict:
 ACCOUNTS_DEFAULT = 5
 
 
+#: Balance reads in flight at once. Public RPCs answer slowly, so reading
+#: accounts and chains one after another kept Add wallet > Ledger waiting.
+_RPC_WORKERS = 12
+
+
+def _chain_holdings(chain: evm.Chain, address: str, tokens: list) -> tuple[list[dict], bool] | None:
+    """(non-zero balances, ever used) on one chain; None if its RPC could not be read."""
+    rpc = evm.Rpc(chain)
+    holdings: list[dict] = []
+    try:
+        native = rpc.native_balance(address)
+        used = native > 0 or rpc.nonce(address) > 0
+        if native:
+            holdings.append({"chain": chain.name, "symbol": chain.native_symbol,
+                             "amount": evm.from_base_units(native, evm.NATIVE_DECIMALS), "testnet": chain.testnet})
+        for token in (t for t in tokens if t.chain_id == chain.chain_id):
+            amount = rpc.token_balance(token.address, address)
+            if amount:
+                used = True
+                holdings.append({"chain": chain.name, "symbol": token.ticker,
+                                 "amount": evm.from_base_units(amount, token.decimals), "testnet": chain.testnet})
+    except evm.RpcError:
+        return None
+    return holdings, used
+
+
+def _holdings_of(addresses: list[str]) -> list[tuple[list[dict], bool, list[str]]]:
+    """``_holdings`` for each address, reading every account's chains at once."""
+    tokens = allowlisted_tokens()
+    chains = list(evm.CHAINS.values())
+    pairs = [(address, chain) for address in addresses for chain in chains]
+    with ThreadPoolExecutor(max_workers=min(_RPC_WORKERS, len(pairs)), thread_name_prefix="coinfello-ledger-rpc") as pool:
+        read = list(pool.map(lambda pair: _chain_holdings(pair[1], pair[0], tokens), pairs))
+    results = []
+    for i in range(len(addresses)):
+        holdings: list[dict] = []
+        used = False
+        unreadable: list[str] = []
+        for chain, got in zip(chains, read[i * len(chains):(i + 1) * len(chains)]):
+            if got is None:
+                unreadable.append(chain.name)
+            else:
+                holdings += got[0]
+                used = used or got[1]
+        results.append((holdings, used, unreadable))
+    return results
+
+
 def _holdings(address: str) -> tuple[list[dict], bool, list[str]]:
     """(non-zero balances, ever used, chains that could not be read) on every supported chain."""
-    holdings: list[dict] = []
-    used = False
-    unreadable: list[str] = []
-    tokens = allowlisted_tokens()
-    for chain in evm.CHAINS.values():
-        rpc = evm.Rpc(chain)
-        try:
-            native = rpc.native_balance(address)
-            used = used or native > 0 or rpc.nonce(address) > 0
-            if native:
-                holdings.append({"chain": chain.name, "symbol": chain.native_symbol,
-                                 "amount": evm.from_base_units(native, evm.NATIVE_DECIMALS), "testnet": chain.testnet})
-            for token in (t for t in tokens if t.chain_id == chain.chain_id):
-                amount = rpc.token_balance(token.address, address)
-                if amount:
-                    used = True
-                    holdings.append({"chain": chain.name, "symbol": token.ticker,
-                                     "amount": evm.from_base_units(amount, token.decimals), "testnet": chain.testnet})
-        except evm.RpcError:
-            unreadable.append(chain.name)
-    return holdings, used, unreadable
+    return _holdings_of([address])[0]
 
 
 def accounts(args: dict) -> dict:
@@ -488,8 +522,7 @@ def accounts(args: dict) -> dict:
     )
     saved = {a["address"]: a for a in saved_accounts()}
     listed = []
-    for index, address in enumerate(addresses):
-        holdings, used, unreadable = _holdings(address)
+    for index, (address, (holdings, used, unreadable)) in enumerate(zip(addresses, _holdings_of(addresses))):
         entry: dict[str, Any] = {
             "account_index": index,
             "ledger_live_name": "Ethereum" if index == 0 else f"Ethereum {index + 1}",

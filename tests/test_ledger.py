@@ -637,6 +637,22 @@ def test_accounts_reports_a_chain_it_could_not_read(three_accounts):
     assert third["unused"] is False  # cannot claim unused without every chain
 
 
+def test_accounts_reads_balances_in_parallel(three_accounts, monkeypatch):
+    # Every chain of every account is read at once: each read waits here until
+    # all of them have started, which never happens one at a time.
+    gate = threading.Barrier(3 * len(evm.CHAINS), timeout=5)
+    read = FakeRpc.native_balance
+
+    def waits_for_the_others(self, address):
+        gate.wait()
+        return read(self, address)
+
+    monkeypatch.setattr(FakeRpc, "native_balance", waits_for_the_others)
+    listed = ledger.accounts({"count": 3})["accounts"]
+    assert [a["account_index"] for a in listed] == [0, 1, 2]
+    assert [h["symbol"] for h in listed[1]["holdings"]] == ["ETH", "USDC"]
+
+
 @pytest.mark.parametrize("count, read", [(None, 5), (1, 1), (-3, 1), (99, 20)])
 def test_accounts_count_is_bounded(device, count, read):
     FakeRpc.holdings = {}
@@ -676,11 +692,19 @@ def test_reconnecting_keeps_or_renames_the_nickname(three_accounts):
     ("2", "not a number or an address"),
     ("0xb0ce", "not a number or an address"),
     ("x" * 33, "32 characters"),
+    ("to your Coinbase: account", "letters, digits, spaces"),
+    ("Savings\u200b", "letters, digits, spaces"),
+    ("Épargne", "letters, digits, spaces"),
 ])
 def test_a_nickname_that_would_be_ambiguous_is_refused_before_the_device_asks(device, nickname, message):
     with pytest.raises(ValueError, match=message):
         ledger.connect({"nickname": nickname})
     assert not device.apdus
+
+
+def test_a_plain_nickname_with_punctuation_is_kept(device):
+    ledger.connect({"nickname": "Cold-storage_2.0"})
+    assert ledger.saved_accounts()[0]["nickname"] == "Cold-storage_2.0"
 
 
 def test_two_accounts_cannot_share_a_nickname(three_accounts):
