@@ -44,6 +44,11 @@ provides_tools:
   - coinfello_show_card
   - coinfello_accounts
   - coinfello_connect_wallet
+  - coinfello_ledger_connect
+  - coinfello_ledger_accounts
+  - coinfello_ledger_status
+  - coinfello_ledger_prepare_send
+  - coinfello_ledger_send
 provides_hooks:
   - pre_tool_call
   - pre_llm_call
@@ -67,6 +72,20 @@ requires_env:
   - name: COINFELLO_OAUTH_CLIENT_ID
     description: "Type coinfello-hermes (CoinFello's public sign-in id for this plugin, not a secret)"
     prompt: "CoinFello sign-in id (type coinfello-hermes)"
+    password: false
+# Optional RPCs for Ledger sends; each chain uses a public RPC when unset.
+optional_env:
+  - name: COINFELLO_RPC_URL_8453
+    description: "Optional RPC for Ledger sends on Base (default: https://mainnet.base.org)"
+    prompt: "Base RPC URL for Ledger sends (leave empty for the public default)"
+    password: false
+  - name: COINFELLO_RPC_URL_84532
+    description: "Optional RPC for Ledger sends on Base Sepolia (default: https://sepolia.base.org)"
+    prompt: "Base Sepolia RPC URL for Ledger sends (leave empty for the public default)"
+    password: false
+  - name: COINFELLO_RPC_URL_11155111
+    description: "Optional RPC for Ledger sends on Sepolia (default: https://ethereum-sepolia-rpc.publicnode.com)"
+    prompt: "Sepolia RPC URL for Ledger sends (leave empty for the public default)"
     password: false
 # Non-secret settings (plugins.entries.coinfello.settings.<key>).
 config_schema:

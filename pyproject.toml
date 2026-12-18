@@ -10,12 +10,14 @@ authors = [{ name = "CoinFello" }]
 # never by hand. segno renders the pane's funding and WalletConnect QR codes
 # (pure Python). pydantic, cryptography and websockets are the runtime deps of
 # the vendored WalletConnect client (coinfello_wc/_vendor, ApeWorX
-# walletconnect-py, Apache-2.0; see its NOTICE).
+# walletconnect-py, Apache-2.0; see its NOTICE). hidapi talks to a Ledger over
+# USB (used under its BSD license option).
 dependencies = [
     "segno>=1.6,<2",
     "pydantic>=2.6,<3",
     "cryptography>=42,<52",
     "websockets>=13,<17",
+    "hidapi>=0.14,<1",
 ]
 
 [tool.pytest.ini_options]

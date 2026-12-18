@@ -134,6 +134,9 @@ const STYLES = `
 .cf-action:not(:disabled):hover .cf-action-icon { transform: translateY(-1px); filter: brightness(1.06); }
 .cf-action:disabled { cursor: not-allowed; opacity: .42; }
 .cf-actions.is-four { grid-template-columns: repeat(4, 1fr); }
+.cf-actions.is-two { grid-template-columns: repeat(2, 1fr); }
+.cf-holdings { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 2px; }
+.cf-holding { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .cf-notice { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px; border-radius: 10px; text-align: left; cursor: pointer;
   border: 1px solid color-mix(in srgb, var(--cf-accent) 38%, var(--ui-stroke-tertiary));
@@ -295,6 +298,7 @@ const STYLES = `
   background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
 .cf-acct-glyph.is-privy { background: color-mix(in srgb, var(--cf-brand) 80%, transparent); color: var(--cf-brand-ink); }
 .cf-acct-glyph.is-phone { background: color-mix(in srgb, var(--cf-violet) 22%, var(--ui-bg-quaternary)); color: var(--ui-text-primary); }
+.cf-acct-glyph.is-ledger { background: var(--ui-text-primary); color: var(--ui-widget-surface-background); }
 .cf-acct-off { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--cf-warn);
   box-shadow: 0 0 0 2px var(--ui-widget-surface-background); }
 .cf-acct-menu { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); display: flex; flex-direction: column; padding: 4px;
@@ -2219,7 +2223,7 @@ function ThemePicker({ brand, setBrand }) {
   })
 }
 
-function Settings({ ctx, status, accounts, refresh, onBack, onSignOut, message, setMessage, brand, setBrand, onOpenWallet, onAddWallet }) {
+function Settings({ ctx, status, accounts, ledgerAccounts, refresh, onBack, onSignOut, message, setMessage, brand, setBrand, onOpenWallet, onOpenLedger, onAddWallet }) {
   const who = status.signed_in_as || status.email || ''
   return jsxs(Fragment, {
     children: [
@@ -2230,7 +2234,7 @@ function Settings({ ctx, status, accounts, refresh, onBack, onSignOut, message, 
           jsx('span', { className: 'cf-subhead-title', children: 'Settings' }),
         ],
       }),
-      jsx(WalletsSection, { model: accounts, onOpen: onOpenWallet, onAdd: onAddWallet }),
+      jsx(WalletsSection, { model: accounts, ledgerAccounts, onOpen: onOpenWallet, onOpenLedger, onAdd: onAddWallet }),
       jsxs('section', {
         className: 'cf-section',
         children: [
@@ -3012,7 +3016,8 @@ const useAccounts = (ctx, enabled = true) =>
 const accountsOf = (data) => (data && data.ok !== false && Array.isArray(data.accounts) ? data : null)
 const activeOf = (model) => (model ? model.accounts.find((a) => a.is_active) || model.accounts[0] || null : null)
 const isPhone = (account) => !!account && account.kind === 'walletconnect'
-const accountLabel = (account) => (!account ? PRIVY_LABEL : isPhone(account) ? account.wallet_name || account.label : PRIVY_LABEL)
+const accountLabel = (account) =>
+  !account ? PRIVY_LABEL : account.kind === 'ledger' ? account.label : isPhone(account) ? account.wallet_name || account.label : PRIVY_LABEL
 
 function ModeBadge({ account }) {
   if (!account || !account.mode) return null
@@ -3026,11 +3031,12 @@ function ModeBadge({ account }) {
 
 function AccountGlyph({ account }) {
   const phone = isPhone(account)
+  const hardware = !!account && account.kind === 'ledger'
   return jsxs('span', {
-    className: cn('cf-acct-glyph', phone ? 'is-phone' : 'is-privy'),
+    className: cn('cf-acct-glyph', hardware ? 'is-ledger' : phone ? 'is-phone' : 'is-privy'),
     'aria-hidden': true,
     children: [
-      jsx(Codicon, { name: phone ? 'device-mobile' : 'shield', size: 13 }),
+      jsx(Codicon, { name: hardware ? 'key' : phone ? 'device-mobile' : 'shield', size: 13 }),
       phone && account.status === 'disconnected' ? jsx('i', { className: 'cf-acct-off' }) : null,
     ],
   })
@@ -3056,11 +3062,20 @@ function useChooseAccount(ctx) {
 
 /** The header's account picker: label + short address + mode badge; the
  *  active account is checked. Only shown when the server has accounts. */
-function AccountPicker({ ctx, model, onAdd, onManage }) {
+function AccountPicker({ ctx, model, ledgerAccounts = [], onChooseLedger, onAdd, onManage }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef(null)
-  const choose = useChooseAccount(ctx)
-  const active = activeOf(model)
+  const chooseServer = useChooseAccount(ctx)
+  // A chosen Ledger account replaces CoinFello's active account in the pane only.
+  const ledgerActive = ledgerAccounts.find((a) => a.is_active) || null
+  const serverAccounts = model.accounts.map((a) => (ledgerActive ? { ...a, is_active: false } : a))
+  const all = [...serverAccounts, ...ledgerAccounts]
+  const active = ledgerActive || activeOf(model)
+  const choose = (account) => {
+    if (isLedger(account)) return onChooseLedger(account.address)
+    onChooseLedger('')
+    if (!account.is_active) chooseServer(account.address)
+  }
 
   useEffect(() => {
     if (!open) return undefined
@@ -3089,7 +3104,7 @@ function AccountPicker({ ctx, model, onAdd, onManage }) {
         className: cn('cf-acct-item', account.is_active && 'is-active'),
         onClick: () => {
           setOpen(false)
-          if (!account.is_active) choose(account.address)
+          if (!account.is_active) choose(account)
         },
         children: [
           jsx(AccountGlyph, { account }),
@@ -3140,14 +3155,13 @@ function AccountPicker({ ctx, model, onAdd, onManage }) {
             role: 'menu',
             'aria-label': 'Wallets',
             children: [
-              ...model.accounts.map(item),
+              ...all.map(item),
               jsx('div', { className: 'cf-acct-sep', role: 'separator' }),
               jsxs('button', {
                 type: 'button',
                 role: 'menuitem',
                 className: 'cf-acct-item is-plain',
-                disabled: !model.can_connect_wallet,
-                title: model.can_connect_wallet ? undefined : model.connect_unavailable_reason || CONNECT_NEEDS_UPDATE,
+                // A Ledger needs no server support, so Add wallet is always offered.
                 onClick: () => {
                   setOpen(false)
                   onAdd()
@@ -3356,7 +3370,7 @@ function ModePicker({ ctx, model, account, refresh }) {
 }
 
 /** Settings > Wallets: every account, and Add wallet. */
-function WalletsSection({ model, onOpen, onAdd }) {
+function WalletsSection({ model, ledgerAccounts = [], onOpen, onOpenLedger, onAdd }) {
   const supported = !!(model && model.supported)
   const accounts = model ? model.accounts : []
   return jsxs('section', {
@@ -3393,14 +3407,35 @@ function WalletsSection({ model, onOpen, onAdd }) {
               account.address,
             ),
           ),
+          ...ledgerAccounts.map((account) =>
+            jsxs(
+              'button',
+              {
+                type: 'button',
+                className: 'cf-wallet-row is-link',
+                onClick: () => onOpenLedger(account.address),
+                children: [
+                  jsx(AccountGlyph, { account }),
+                  jsxs('span', {
+                    className: 'cf-acct-text',
+                    children: [
+                      jsx('span', { className: 'cf-acct-label', children: account.label }),
+                      jsx('span', { className: 'cf-acct-sub', children: account.short_address + (account.is_active ? ' · Active' : '') }),
+                    ],
+                  }),
+                  jsx(ModeBadge, { account }),
+                  jsx(Codicon, { name: 'chevron-right', size: 14 }),
+                ],
+              },
+              account.address,
+            ),
+          ),
           jsx('div', {
             className: 'cf-row',
             children: jsxs('button', {
               type: 'button',
               className: 'cf-link',
-              disabled: !(model && model.can_connect_wallet),
-              'aria-disabled': !(model && model.can_connect_wallet),
-              title: model && model.can_connect_wallet ? undefined : (model && model.connect_unavailable_reason) || CONNECT_NEEDS_UPDATE,
+              // A Ledger needs no server support, so Add wallet is always offered.
               onClick: onAdd,
               children: [jsx(Codicon, { name: 'add', size: 12 }), 'Add wallet'],
             }),
@@ -3541,7 +3576,7 @@ function SubHead({ title, onBack }) {
 }
 
 /** Add wallet -> Mobile wallet (WalletConnect): QR, link signature, done. */
-function ConnectWallet({ ctx, model, onClose }) {
+function ConnectWallet({ ctx, model, onClose, onLedger }) {
   const queryClient = useQueryClient()
   const choose = useChooseAccount(ctx)
   const [job, setJob] = useState(null)
@@ -3619,6 +3654,23 @@ function ConnectWallet({ ctx, model, onClose }) {
           children: can
             ? 'Your phone will ask for one signature to link the wallet to your CoinFello account. It moves no funds and gives no spending permission. After that, every transaction from it is confirmed on your phone.'
             : CONNECT_NEEDS_UPDATE,
+        }),
+        jsxs('button', {
+          type: 'button',
+          className: 'cf-option',
+          disabled: busy,
+          onClick: onLedger,
+          children: [
+            jsx('span', { className: 'cf-acct-glyph is-ledger', 'aria-hidden': true, children: jsx(Codicon, { name: 'key', size: 15 }) }),
+            jsxs('span', {
+              className: 'cf-radio-text',
+              children: [
+                jsx('span', { className: 'cf-radio-label', children: 'Ledger (USB)' }),
+                jsx('span', { className: 'cf-hint', children: 'Send ETH and USDC from your Ledger, confirmed on the device. Manual Mode only; CoinFello never sees the address.' }),
+              ],
+            }),
+            jsx(Codicon, { name: 'chevron-right', size: 14 }),
+          ],
         }),
       ],
     })
@@ -3955,6 +4007,504 @@ function PhoneSwapFlow({ ctx, portfolio, account, onClose }) {
 
 // -- pane ----------------------------------------------------------------------
 
+// -- Ledger: the human's own hardware wallet, in Manual Mode ----------------------
+//
+// Separate from CoinFello's accounts: a Ledger account is chosen here in the
+// pane only (never sent to CoinFello as the active account), its balances are
+// read from each chain by the backend, and every send is confirmed in this
+// pane and then on the device.
+
+/** The device waits up to three minutes for each confirmation. */
+const LEDGER_CONFIRM_MS = 200000
+const isLedger = (account) => !!account && account.kind === 'ledger'
+/** The nickname, else Ledger Live's default name: "Ethereum", then "Ethereum 2" for index 1. */
+const ledgerName = (account) => account.nickname || (account.account_index ? `Ethereum ${account.account_index + 1}` : 'Ethereum')
+
+/** A connected Ledger account shaped like a CoinFello account for the picker and lists. */
+function asLedgerAccount(saved, activeAddress) {
+  return {
+    address: saved.address,
+    kind: 'ledger',
+    nickname: saved.nickname,
+    account_index: saved.account_index,
+    label: `Ledger · ${ledgerName(saved)}`,
+    short_address: shortAddr(saved.address),
+    mode: 'manual',
+    is_active: saved.address === activeAddress,
+  }
+}
+
+function useLedger(ctx, { device = false, enabled = true } = {}) {
+  return useQuery({
+    queryKey: ['coinfello', 'ledger', device ? 'device' : 'accounts'],
+    queryFn: () => ctx.rest(device ? '/ledger?device=true' : '/ledger', { timeoutMs: 30000 }),
+    refetchInterval: device ? false : 60 * 1000,
+    enabled,
+  })
+}
+
+/** A Ledger account's own address and balances, read from each chain (shared by its card and its send form). */
+function useLedgerWallet(ctx, address, { enabled = true } = {}) {
+  return useQuery({
+    queryKey: ['coinfello', 'ledger-wallet', address],
+    queryFn: () => ctx.rest(`/ledger/wallet?ledger_account=${encodeURIComponent(address)}`, { timeoutMs: 60000 }),
+    refetchInterval: 60 * 1000,
+    enabled,
+  })
+}
+
+/** "0.009990967482633209" -> "0.00999": at most six decimals, cut as text so nothing rounds up. */
+function shortAmount(text) {
+  const [whole, fraction = ''] = String(text).split('.')
+  const kept = fraction.slice(0, 6).replace(/0+$/, '')
+  if (!kept && whole === '0' && /[1-9]/.test(fraction)) return '<0.000001'
+  return kept ? `${whole}.${kept}` : whole
+}
+
+function ledgerDeviceText(device) {
+  if (!device || !device.device) return 'Checking for a Ledger…'
+  if (device.device !== 'found') return 'No Ledger found. Plug it in over USB, unlock it and open the Ethereum app. Close Ledger Live first.'
+  if (!device.ready) return `Ledger found. Open the Ethereum app on it${device.app && device.app !== 'BOLOS' ? ` (it shows ${device.app})` : ''}.`
+  return 'Ledger ready: the Ethereum app is open.'
+}
+
+function AddressLine({ label, address }) {
+  return jsxs('div', {
+    className: 'flex items-center justify-between gap-2',
+    children: [
+      jsx('span', { className: 'cf-hint', children: label }),
+      jsxs('div', {
+        className: 'flex items-center gap-0.5',
+        children: [
+          jsx('span', { className: 'cf-chip is-static', title: address, children: shortAddr(address) }),
+          jsx(CopyButton, { text: address, appearance: 'icon', label: 'Copy address' }),
+        ],
+      }),
+    ],
+  })
+}
+
+/** The wallet card for a Ledger account: its address, what it holds, Send and Receive. */
+function LedgerHero({ ctx, account, onSend }) {
+  const [showQr, setShowQr] = useState(false)
+  const wallet = useLedgerWallet(ctx, account.address)
+  const w = wallet.data && wallet.data.ok !== false ? wallet.data : null
+
+  let figure
+  if (w && w.holdings.length) {
+    figure = jsx('div', {
+      className: 'cf-holdings',
+      children: w.holdings.map((h) =>
+        jsxs(
+          'div',
+          {
+            className: 'cf-holding',
+            children: [
+              jsx('span', { children: `${shortAmount(h.amount)} ${h.symbol}` }),
+              jsx('span', { className: 'cf-hint', children: h.testnet ? `${h.chain} (testnet)` : h.chain }),
+            ],
+          },
+          `${h.chain}:${h.symbol}`,
+        ),
+      ),
+    })
+  } else if (w) {
+    figure = jsx('div', { className: 'cf-hint', style: { marginTop: 12 }, children: 'Nothing here yet. Use Receive to fund this Ledger account.' })
+  } else if (wallet.isLoading) {
+    figure = jsx('div', { className: 'cf-skeleton', style: { width: 148, height: 40, margin: '12px 0 6px' } })
+  } else {
+    figure = jsx('div', { className: 'cf-hint', style: { marginTop: 12 }, children: errorOf(wallet.data, 'Could not read this Ledger account.') })
+  }
+
+  return jsxs('section', {
+    className: 'cf-card cf-hero',
+    children: [
+      jsxs('div', {
+        className: 'cf-hero-top',
+        children: [
+          jsx('span', { className: 'cf-eyebrow', children: account.label }),
+          jsxs('div', {
+            className: 'flex items-center gap-0.5',
+            children: [
+              jsx('span', { className: 'cf-chip is-static', title: account.address, children: shortAddr(account.address) }),
+              jsx(CopyButton, { text: account.address, appearance: 'icon', label: 'Copy address' }),
+            ],
+          }),
+        ],
+      }),
+      figure,
+      w && w.unreadable && w.unreadable.length
+        ? jsx('div', { className: 'cf-hint', children: `Could not read ${w.unreadable.join(', ')} just now.` })
+        : null,
+      jsxs('div', {
+        className: 'cf-actions is-two',
+        children: [
+          jsx(ActionButton, { icon: 'arrow-up', label: 'Send', primary: true, onClick: () => onSend(account) }),
+          jsx(ActionButton, { icon: 'arrow-down', label: 'Receive', active: showQr, onClick: () => setShowQr(!showQr) }),
+        ],
+      }),
+      jsx('div', {
+        className: 'cf-hint',
+        style: { marginTop: 10 },
+        children: 'Manual Mode: you confirm each send here, then on your Ledger. CoinFello never sees this address.',
+      }),
+      showQr
+        ? jsxs('div', {
+            className: 'cf-stack',
+            style: { marginTop: 14 },
+            children: [
+              w && w.qr_svg ? jsx('div', { className: 'cf-qr', children: jsx('img', { src: w.qr_svg, alt: 'Ledger address QR code' }) }) : null,
+              jsx('div', { className: 'cf-mono cf-center', children: account.address }),
+              jsx('div', {
+                className: 'cf-hint cf-center',
+                children: 'Your Ledger\u2019s own address, the same on every EVM network. Only your Ledger can send from it.',
+              }),
+            ],
+          })
+        : null,
+    ],
+  })
+}
+
+/** What a Ledger send can move: one entry per token the account holds, with its network and balance. */
+function HoldingPicker({ wallet, held, chosen, onChoose, holdingKey }) {
+  if (wallet.isLoading) return jsx('div', { className: 'cf-skeleton', style: { width: '100%', height: 32 } })
+  if (!wallet.data || wallet.data.ok === false) {
+    return jsx('div', { className: 'cf-err', role: 'alert', children: errorOf(wallet.data, 'Could not read this Ledger account.') })
+  }
+  if (!held.length) return jsx('div', { className: cn('text-xs', muted), children: 'Nothing to send yet: fund this Ledger account first.' })
+  return jsxs(Select, {
+    value: holdingKey(chosen),
+    onValueChange: onChoose,
+    children: [
+      jsx(SelectTrigger, { className: 'w-full', 'aria-label': 'Token', children: jsx(SelectValue, {}) }),
+      jsx(SelectContent, {
+        children: held.map((h) =>
+          jsx(
+            SelectItem,
+            { value: holdingKey(h), children: `${h.symbol} · ${h.chain}${h.testnet ? ' (testnet)' : ''} · ${shortAmount(h.amount)}` },
+            holdingKey(h),
+          ),
+        ),
+      }),
+    ],
+  })
+}
+
+/** Send from a Ledger account: form -> the plugin's description -> confirm on the device -> result. */
+function LedgerSend({ ctx, account, onClose }) {
+  const queryClient = useQueryClient()
+  const [amount, setAmount] = useState('')
+  const [recipient, setRecipient] = useState('')
+  const [stage, setStage] = useState('form') // form -> review -> signing -> result
+  const [prepared, setPrepared] = useState(null)
+  const [expired, setExpired] = useState(false)
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const wallet = useLedgerWallet(ctx, account.address)
+  const held = wallet.data && wallet.data.ok !== false ? wallet.data.holdings : []
+  const [heldKey, setHeldKey] = useState('')
+  const holdingKey = (h) => `${h.chain}:${h.symbol}`
+  const chosen = held.find((h) => holdingKey(h) === heldKey) || held[0] || null
+  const parsed = normalizeAmount(amount)
+  const recipientOk = ADDRESS_RE.test(recipient.trim())
+
+  const review = async () => {
+    if (busy || parsed.error || !recipientOk || !chosen) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await ctx.rest('/ledger/send/prepare', {
+        method: 'POST',
+        body: { ledger_account: account.address, chain: chosen.chain, token: chosen.symbol, amount: parsed.amount, to: recipient.trim() },
+        timeoutMs: 60000,
+      })
+      if (!response || response.ok === false) setError(errorOf(response, 'Could not prepare the send.'))
+      else {
+        setPrepared(response)
+        setExpired(false)
+        setStage('review')
+      }
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirm = async () => {
+    setStage('signing')
+    try {
+      const response = await ctx.rest('/ledger/send', { method: 'POST', body: { intent_id: prepared.intent_id }, timeoutMs: LEDGER_CONFIRM_MS + 60000 })
+      setResult(response || { ok: false, error: 'No response' })
+    } catch (exc) {
+      setResult({ ok: false, error: String(exc), unknown: true })
+    } finally {
+      setStage('result')
+      queryClient.invalidateQueries({ queryKey: ['coinfello', 'ledger-wallet'] })
+    }
+  }
+
+  const header = jsx(SubHead, { title: `Send from ${ledgerName(account)}`, onBack: onClose })
+
+  if (stage === 'result') {
+    const ok = result && result.ok
+    const unknown = result && (result.unknown || result.outcome_unknown)
+    return jsxs('section', {
+      className: 'cf-card cf-stack',
+      children: [
+        header,
+        jsx('div', { className: cn('text-sm font-medium', ok ? up : unknown ? muted : down), children: ok ? 'Sent' : unknown ? 'Outcome unknown' : 'Not sent' }),
+        ok || (unknown && result.transaction_hash)
+          ? jsx(Row, { label: 'Transaction', value: shortAddr(result.transaction_hash || ''), mono: true })
+          : null,
+        ok ? null : jsx('div', { className: 'text-xs', children: result && result.error }),
+        unknown
+          ? jsx('div', { className: cn('text-xs', muted), children: result.explorer_link ? 'It may have gone through. Check the transaction before sending again.' : 'It may have gone through. Check the account before trying again.' })
+          : null,
+        jsxs('div', {
+          className: 'flex gap-2',
+          children: [
+            (ok || unknown) && result.explorer_link
+              ? jsx(Button, { size: 'sm', variant: 'outline', onClick: () => ctx.os.openExternal(result.explorer_link), children: 'View transaction' })
+              : null,
+            jsx(Button, { size: 'sm', onClick: onClose, children: 'Done' }),
+          ],
+        }),
+      ],
+    })
+  }
+
+  if ((stage === 'review' || stage === 'signing') && prepared) {
+    const signing = stage === 'signing'
+    return jsxs('section', {
+      className: 'cf-card cf-stack',
+      children: [
+        header,
+        jsx('div', { className: 'rounded-md border border-(--ui-stroke-secondary) p-2 text-xs', children: prepared.description }),
+        jsx(AddressLine, { label: 'To', address: prepared.summary.to }),
+        expired
+          ? jsx('div', { className: cn('text-xs', down), children: 'This send expired. Review again to refresh it.' })
+          : jsxs('div', {
+              className: cn('text-[0.6875rem]', muted),
+              children: signing
+                ? 'Confirm the send on your Ledger. Check the address on its screen.'
+                : ['Then confirm it on your Ledger. Valid for ', jsx(Countdown, { seconds: prepared.expires_in_seconds || 120, onExpired: () => setExpired(true) })],
+            }),
+        jsxs('div', {
+          className: 'flex gap-2',
+          children: [
+            expired
+              ? jsx(Button, { size: 'sm', loading: busy, onClick: review, children: 'Review again' })
+              : jsx(Button, { size: 'sm', loading: signing, disabled: signing, onClick: confirm, children: signing ? 'Waiting for the Ledger…' : 'Confirm on Ledger' }),
+            jsx(Button, { size: 'sm', variant: 'ghost', disabled: signing, onClick: () => setStage('form'), children: 'Back' }),
+          ],
+        }),
+      ],
+    })
+  }
+
+  return jsxs('form', {
+    className: 'cf-card cf-stack',
+    onSubmit: (event) => {
+      event.preventDefault()
+      review()
+    },
+    children: [
+      header,
+      jsx(AddressLine, { label: `From ${ledgerName(account)}`, address: account.address }),
+      jsx(Input, { value: recipient, placeholder: 'Recipient address (0x…)', spellCheck: false, onChange: (e) => setRecipient(e.target.value) }),
+      recipient.trim() && !recipientOk ? jsx('div', { className: 'cf-err', role: 'alert', children: 'Enter a full 0x address.' }) : null,
+      jsx(HoldingPicker, { wallet, held, chosen, onChoose: setHeldKey, holdingKey }),
+      jsx(Input, { value: amount, inputMode: 'decimal', placeholder: '0.00', onChange: (e) => setAmount(e.target.value) }),
+      amount.trim() && parsed.error ? jsx('div', { className: 'cf-err', role: 'alert', children: parsed.error }) : null,
+      jsx(Button, { type: 'submit', size: 'sm', loading: busy, disabled: busy || !!parsed.error || !recipientOk || !chosen, children: 'Review' }),
+      error ? jsx('div', { className: cn('text-xs', down), children: error }) : null,
+    ],
+  })
+}
+
+/** Add wallet -> Ledger: the device's state, its first accounts with what each holds, connect one. */
+function LedgerConnect({ ctx, onBack, onConnected }) {
+  const queryClient = useQueryClient()
+  const overview = useLedger(ctx, { device: true })
+  const [picker, setPicker] = useState(null) // null, 'loading', or the accounts list
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const data = overview.data && overview.data.ok !== false ? overview.data : null
+
+  const find = async () => {
+    setPicker('loading')
+    setError('')
+    try {
+      const response = await ctx.rest('/ledger/accounts', { method: 'POST', body: { count: 5 }, timeoutMs: 60000 })
+      if (!response || response.ok === false) {
+        setPicker(null)
+        setError(errorOf(response, 'Could not read the Ledger.'))
+      } else setPicker(response.accounts || [])
+    } catch (exc) {
+      setPicker(null)
+      setError(String(exc))
+    }
+  }
+
+  const connect = async (address) => {
+    setBusy(address)
+    setError('')
+    try {
+      const response = await ctx.rest('/ledger/connect', { method: 'POST', body: { address }, timeoutMs: LEDGER_CONFIRM_MS })
+      if (!response || response.ok === false) setError(errorOf(response, 'The Ledger did not connect.'))
+      else {
+        await queryClient.invalidateQueries({ queryKey: ['coinfello', 'ledger'] })
+        onConnected(response.address)
+      }
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const rows = Array.isArray(picker)
+    ? picker.map((entry) =>
+        jsxs(
+          'div',
+          {
+            className: 'cf-row',
+            children: [
+              jsxs('div', {
+                className: 'min-w-0',
+                children: [
+                  jsx('div', { className: 'text-xs font-medium', children: `${entry.nickname || entry.ledger_live_name} · ${shortAddr(entry.address)}` }),
+                  jsx('div', {
+                    className: 'cf-hint',
+                    children: entry.holdings && entry.holdings.length
+                      ? entry.holdings.map((h) => `${shortAmount(h.amount)} ${h.symbol} on ${h.chain}`).join(', ')
+                      : entry.unused ? 'Unused' : 'Nothing on the supported networks',
+                  }),
+                ],
+              }),
+              entry.connected
+                ? jsx('span', { className: 'cf-hint', children: 'Connected' })
+                : jsx(Button, { size: 'sm', variant: 'outline', loading: busy === entry.address, disabled: !!busy, onClick: () => connect(entry.address), children: 'Connect' }),
+            ],
+          },
+          entry.address,
+        ),
+      )
+    : []
+
+  return jsxs(Fragment, {
+    children: [
+      jsx(SubHead, { title: 'Connect a Ledger', onBack }),
+      jsxs('section', {
+        className: 'cf-card cf-rows',
+        children: [
+          jsx('div', {
+            className: 'cf-row cf-hint',
+            children: data ? ledgerDeviceText(data.device) : overview.isLoading ? 'Checking for a Ledger…' : errorOf(overview.data, 'Could not read the Ledger.'),
+          }),
+          picker === 'loading' ? jsx('div', { className: 'cf-row cf-hint', children: 'Reading accounts from the Ledger…' }) : null,
+          rows.length ? jsx('div', { className: 'cf-row cf-hint', children: 'Pick an account; the Ledger shows its address to confirm.' }) : null,
+          ...rows,
+          jsx('div', {
+            className: 'cf-row',
+            children: jsx(Button, {
+              size: 'sm',
+              variant: Array.isArray(picker) ? 'ghost' : 'default',
+              disabled: !!busy || picker === 'loading',
+              onClick: Array.isArray(picker) ? () => setPicker(null) : find,
+              children: Array.isArray(picker) ? 'Cancel' : 'Find accounts',
+            }),
+          }),
+          error ? jsx('div', { className: 'cf-row cf-err', role: 'alert', children: error }) : null,
+        ],
+      }),
+      jsx('div', {
+        className: 'cf-hint',
+        style: { padding: '0 2px' },
+        children: 'Plug the Ledger in over USB, unlock it, open the Ethereum app and close Ledger Live. The address stays in Hermes: CoinFello never sees it, and every send is confirmed on the device.',
+      }),
+    ],
+  })
+}
+
+/** Settings > Wallets > a Ledger account: its address, Manual Mode, and Remove. */
+function LedgerAccountView({ ctx, account, onBack, onRemoved }) {
+  const queryClient = useQueryClient()
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const remove = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await ctx.rest('/ledger/forget', { method: 'POST', body: { ledger_account: account.address } })
+      if (!response || response.ok === false) setError(errorOf(response, 'Could not remove this Ledger account.'))
+      else {
+        await queryClient.invalidateQueries({ queryKey: ['coinfello', 'ledger'] })
+        onRemoved(account.address)
+      }
+    } catch (exc) {
+      setError(String(exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return jsxs(Fragment, {
+    children: [
+      jsx(SubHead, { title: account.label, onBack }),
+      jsxs('section', {
+        className: 'cf-card cf-stack',
+        children: [
+          jsxs('div', {
+            className: 'cf-wallet-row',
+            children: [
+              jsx(AccountGlyph, { account }),
+              jsxs('span', {
+                className: 'cf-acct-text',
+                children: [
+                  jsx('span', { className: 'cf-acct-label', children: account.label }),
+                  jsx('span', { className: 'cf-acct-sub cf-mono', title: account.address, children: account.short_address }),
+                ],
+              }),
+              jsx(CopyButton, { text: account.address, appearance: 'icon', label: 'Copy address' }),
+            ],
+          }),
+          jsx('div', { className: 'cf-hint', children: 'Manual Mode only: every send is confirmed here, then on the Ledger. Saved in Hermes only; CoinFello never sees this address.' }),
+        ],
+      }),
+      jsx('section', {
+        className: 'cf-card',
+        children: confirmRemove
+          ? jsxs('div', {
+              className: 'cf-stack',
+              children: [
+                jsx('div', { className: 'cf-hint', children: 'Remove this Ledger account from Hermes? Nothing changes on the device or on-chain; you can connect it again later.' }),
+                jsxs('div', {
+                  className: 'flex gap-2',
+                  children: [
+                    jsx(Button, { size: 'sm', variant: 'destructive', loading: busy, onClick: remove, children: 'Remove' }),
+                    jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setConfirmRemove(false), children: 'Keep it' }),
+                  ],
+                }),
+              ],
+            })
+          : jsxs('button', {
+              type: 'button',
+              className: 'cf-danger-btn',
+              onClick: () => setConfirmRemove(true),
+              children: [jsx(Codicon, { name: 'trash', size: 14 }), 'Remove from Hermes'],
+            }),
+      }),
+      error ? jsx('div', { className: 'cf-err', role: 'alert', children: error }) : null,
+    ],
+  })
+}
+
 function Pane({ ctx }) {
   const queryClient = useQueryClient()
   const status = useQuery({
@@ -3982,6 +4532,17 @@ function Pane({ ctx }) {
   const accountsQuery = useAccounts(ctx, connected)
   const accounts = connected ? accountsOf(accountsQuery.data) : null
   const active = activeOf(accounts)
+  // A Ledger account chosen in the picker (pane-only; CoinFello is never told).
+  const [ledgerChoice, setLedgerChoiceState] = useState(() => String(ctx.storage.get('ledgerAccount', '') || ''))
+  const setLedgerChoice = (address) => {
+    setLedgerChoiceState(address)
+    ctx.storage.set('ledgerAccount', address)
+  }
+  const ledgerQuery = useLedger(ctx, { enabled: connected })
+  const ledgerSaved = ledgerQuery.data && ledgerQuery.data.ok !== false ? ledgerQuery.data.accounts || [] : []
+  const ledgerAccounts = ledgerSaved.map((saved) => asLedgerAccount(saved, ledgerChoice))
+  // A Ledger account removed since it was chosen falls back to CoinFello's active account.
+  const ledgerActive = ledgerAccounts.find((a) => a.is_active) || null
   const [modeMessage, setModeMessage] = useState('')
 
   useLimitPoll(ctx, connected ? data.pending_limit_change_url : null, refresh, setAllowanceMessage)
@@ -4031,7 +4592,33 @@ function Pane({ ctx }) {
   } else if (connected && view.kind === 'phoneSwap' && active) {
     body = jsx(PhoneSwapFlow, { ctx, portfolio: view.portfolio, account: active, onClose: home })
   } else if (connected && view.kind === 'connect') {
-    body = jsx(ConnectWallet, { ctx, model: accounts, onClose: view.back ? () => setView(view.back) : home })
+    body = jsx(ConnectWallet, {
+      ctx,
+      model: accounts,
+      onClose: view.back ? () => setView(view.back) : home,
+      onLedger: () => setView({ kind: 'ledger-connect', back: view }),
+    })
+  } else if (connected && view.kind === 'ledger-connect') {
+    body = jsx(LedgerConnect, {
+      ctx,
+      onBack: () => setView(view.back || { kind: 'connect' }),
+      onConnected: (address) => {
+        setLedgerChoice(address)
+        home()
+      },
+    })
+  } else if (connected && view.kind === 'ledger-send' && ledgerActive) {
+    body = jsx(LedgerSend, { ctx, account: ledgerActive, onClose: home })
+  } else if (connected && view.kind === 'ledger-account' && ledgerAccounts.some((a) => a.address === view.address)) {
+    body = jsx(LedgerAccountView, {
+      ctx,
+      account: ledgerAccounts.find((a) => a.address === view.address),
+      onBack: () => setView({ kind: 'settings' }),
+      onRemoved: (address) => {
+        if (address === ledgerChoice) setLedgerChoice('')
+        setView({ kind: 'settings' })
+      },
+    })
   } else if (connected && view.kind === 'account') {
     body = jsx(AccountView, {
       ctx,
@@ -4068,25 +4655,30 @@ function Pane({ ctx }) {
       setMessage: setAllowanceMessage,
       brand,
       setBrand,
+      ledgerAccounts,
       onOpenWallet: (address) => setView({ kind: 'account', address }),
+      onOpenLedger: (address) => setView({ kind: 'ledger-account', address }),
       onAddWallet: () => setView({ kind: 'connect', back: { kind: 'settings' } }),
     })
   } else if (connected) {
     body = jsxs(Fragment, {
       children: [
         jsx(Cards, { ctx }),
-        jsx(Hero, {
-          ctx,
-          account: active,
-          onSend: (portfolio) => setView({ kind: 'send', portfolio }),
-          onSwap: (portfolio) =>
-            setView(portfolio && portfolio.swap_mode === 'phone' ? { kind: 'phoneSwap', portfolio } : { kind: 'swap' }),
-          onEarn: () => setView({ kind: 'earn' }),
-        }),
-        jsx(PhoneOfflineNotice, { account: active, onReconnect: () => setView({ kind: 'connect' }) }),
+        ledgerActive
+          ? jsx(LedgerHero, { key: ledgerActive.address, ctx, account: ledgerActive, onSend: () => setView({ kind: 'ledger-send' }) })
+          : jsx(Hero, {
+              ctx,
+              account: active,
+              onSend: (portfolio) => setView({ kind: 'send', portfolio }),
+              onSwap: (portfolio) =>
+                setView(portfolio && portfolio.swap_mode === 'phone' ? { kind: 'phoneSwap', portfolio } : { kind: 'swap' }),
+              onEarn: () => setView({ kind: 'earn' }),
+            }),
+        // The phone notice, allowance and Assets / Activity belong to CoinFello's accounts.
+        ledgerActive ? null : jsx(PhoneOfflineNotice, { account: active, onReconnect: () => setView({ kind: 'connect' }) }),
         jsx(ModelNotice, { status: data }),
-        jsx(AllowanceNotice, { status: data, message: allowanceMessage, onOpen: () => setView({ kind: 'settings' }) }),
-        jsx(Assets, { ctx, tab: homeTab, setTab: setHomeTab }),
+        ledgerActive ? null : jsx(AllowanceNotice, { status: data, message: allowanceMessage, onOpen: () => setView({ kind: 'settings' }) }),
+        ledgerActive ? null : jsx(Assets, { ctx, tab: homeTab, setTab: setHomeTab }),
       ],
     })
   } else body = jsx(HermesSignIn, { ctx, status: data, refresh })
@@ -4125,10 +4717,15 @@ function Pane({ ctx }) {
           }),
         ],
       }),
-      connected && accounts && accounts.supported
+      connected && accounts && (accounts.supported || ledgerAccounts.length)
         ? jsx(AccountPicker, {
             ctx,
             model: accounts,
+            ledgerAccounts,
+            onChooseLedger: (address) => {
+              setLedgerChoice(address)
+              if (view.kind !== 'home') home()
+            },
             onAdd: () => setView({ kind: 'connect' }),
             onManage: () => setView({ kind: 'settings' }),
           })

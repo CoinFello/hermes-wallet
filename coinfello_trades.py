@@ -33,8 +33,10 @@ from typing import Any
 
 try:  # package import inside Hermes; plain import in tests
     from . import coinfello_core as core
+    from . import coinfello_ledger as ledger
 except ImportError:  # pragma: no cover
     import coinfello_core as core  # type: ignore[no-redef]
+    import coinfello_ledger as ledger  # type: ignore[no-redef]
 
 #: Server-side intents expire after 120 s; keep ours a little shorter so the
 #: approval prompt never shows something the server will refuse as expired.
@@ -443,6 +445,25 @@ def approval_directive(tool_name: str, args: dict | None) -> dict | None:
             # One grain per intent: an [a]lways answer can never cover another
             # trade, and an intent only runs once anyway.
             "rule_key": f"coinfello_execute:{intent_id}",
+        }
+    if tool_name == "coinfello_ledger_send":
+        intent_id = str(args.get("intent_id") or "").strip()
+        summary = ledger.recall(intent_id)
+        if summary is None:
+            return {
+                "action": "block",
+                "message": (
+                    "coinfello_ledger_send refused: that intent_id was not "
+                    "prepared in this session, was already used, or expired "
+                    "(Ledger sends last two minutes). Call "
+                    "coinfello_ledger_prepare_send again, show the human the "
+                    "description, then send the new intent_id."
+                ),
+            }
+        return {
+            "action": "approve",
+            "message": "Your Ledger, ON-CHAIN: " + ledger.describe(summary),
+            "rule_key": f"coinfello_ledger_send:{intent_id}",
         }
     if tool_name == "coinfello_chat":
         message = str(args.get("message") or "").strip()
