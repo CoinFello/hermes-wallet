@@ -1,0 +1,12 @@
+{
+  "_comment": "ERC-20 tokens a Ledger send may move. descriptor is the entry Ledger signs for its Ethereum app (ticker, contract, decimals, chain id, Ledger's signature), sent with PROVIDE_ERC20_TOKEN_INFORMATION so the device shows the ticker and amount instead of raw data. Taken from Ledger's crypto-asset list (https://cdn.live.ledger.com/cryptoassets/evm/<chainId>/erc20-signatures.json, the data behind @ledgerhq/cryptoassets-evm-signatures, Apache-2.0). Ledger publishes none for testnets, so testnet tokens cannot be clear-signed and are not listed. A token not listed here is refused, never blind-signed.",
+  "tokens": [
+    {
+      "chain_id": 8453,
+      "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "ticker": "USDC",
+      "decimals": 6,
+      "descriptor": "0455534443833589fcd6edb6e08f4c7c32d4f71b54bda02913000000060000210530450221008ee00330ddbe5643a79fae21e6ee7fad654e6fe62439fe3699d5e70368e2a6e50220439ae5b92438d0172339a93e32881a2cb47d1115390ab5f3af379c5f8b2ba339"
+    }
+  ]
+}
