@@ -329,8 +329,8 @@ def forget(args: dict) -> dict:
 
 
 def account_label(account: dict) -> str:
-    """``Savings (0xb0ce…)`` when named, else ``account 1 (0xb0ce…)``."""
-    name = account.get("nickname") or f"account {account['account_index']}"
+    """``Savings (0xb0ce…)`` when named, else ``Account 1 (0xb0ce…)``, as the pane names it."""
+    name = account.get("nickname") or f"Account {account['account_index']}"
     return f"{name} ({account['address']})"
 
 

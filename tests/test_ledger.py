@@ -634,6 +634,13 @@ def test_a_nickname_names_the_sender_everywhere(three_accounts):
     assert "Savings" in directive["message"]
 
 
+def test_an_unnamed_sender_reads_as_the_pane_names_it(three_accounts):
+    ledger.connect({"address": SECOND_ADDRESS})
+    prepared = ledger.prepare_send({"chain": "base", "to": RECIPIENT, "amount": "1", "token": "USDC"})
+    index = ledger.saved_accounts()[0]["account_index"]
+    assert f"from your Ledger, Account {index} ({SECOND_ADDRESS})," in prepared["description"]
+
+
 def test_reconnecting_keeps_or_renames_the_nickname(three_accounts):
     ledger.connect({"address": SECOND_ADDRESS, "nickname": "Savings"})
     ledger.connect({"address": SECOND_ADDRESS})
