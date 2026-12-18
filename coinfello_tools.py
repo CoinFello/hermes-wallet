@@ -773,7 +773,7 @@ _LEDGER_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 "token": {**_STRING, "description": "\"ETH\" (default) or an allowlisted symbol like \"USDC\""},
                 "from_account": {**_STRING, "description": (
                     "Which connected Ledger account sends: its nickname (\"Savings\"), "
-                    "address, or account number. Required when several are connected; "
+                    "address, or ledger_live_name (\"Ethereum 2\"). Required when several are connected; "
                     "see coinfello_ledger_status"
                 )},
             },

@@ -4017,7 +4017,8 @@ function PhoneSwapFlow({ ctx, portfolio, account, onClose }) {
 /** The device waits up to three minutes for each confirmation. */
 const LEDGER_CONFIRM_MS = 200000
 const isLedger = (account) => !!account && account.kind === 'ledger'
-const ledgerName = (account) => account.nickname || `Account ${account.account_index}`
+/** The nickname, else Ledger Live's default name: "Ethereum", then "Ethereum 2" for index 1. */
+const ledgerName = (account) => account.nickname || (account.account_index ? `Ethereum ${account.account_index + 1}` : 'Ethereum')
 
 /** A connected Ledger account shaped like a CoinFello account for the picker and lists. */
 function asLedgerAccount(saved, activeAddress) {

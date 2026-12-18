@@ -295,7 +295,8 @@ def test_status_reports_the_open_app(device):
     _connected(device)
     result = ledger.status({})
     assert result == {
-        "connected_accounts": [{"address": LEDGER_ADDRESS, "account_index": 0, "path": "m/44'/60'/0'/0/0"}],
+        "connected_accounts": [{"address": LEDGER_ADDRESS, "account_index": 0, "path": "m/44'/60'/0'/0/0",
+                                "ledger_live_name": "Ethereum"}],
         "device": "found",
         "app": "Ethereum",
         "ready": True,
@@ -555,10 +556,12 @@ def test_with_several_accounts_the_sender_must_be_named(device):
     with pytest.raises(ValueError, match="Several Ledger accounts are connected"):
         _prepare_native()
     with pytest.raises(ValueError, match="not connected"):
-        _prepare_native(from_account="7")
+        _prepare_native(from_account="Ethereum 7")
+    with pytest.raises(ValueError, match="not connected"):
+        _prepare_native(from_account="1")  # a bare number could mean two accounts
 
 
-@pytest.mark.parametrize("from_account", ["1", SECOND_ADDRESS, SECOND_ADDRESS.upper().replace("0X", "0x")])
+@pytest.mark.parametrize("from_account", ["Ethereum 2", "ethereum 2", SECOND_ADDRESS, SECOND_ADDRESS.upper().replace("0X", "0x")])
 def test_send_from_the_named_account_signs_on_its_path(device, from_account):
     _two_accounts(device)
     prepared = _prepare_native(from_account=from_account)
@@ -676,8 +679,7 @@ def test_a_nickname_names_the_sender_everywhere(three_accounts):
 def test_an_unnamed_sender_reads_as_the_pane_names_it(three_accounts):
     ledger.connect({"address": SECOND_ADDRESS})
     prepared = ledger.prepare_send({"chain": "base", "to": RECIPIENT, "amount": "1", "token": "USDC"})
-    index = ledger.saved_accounts()[0]["account_index"]
-    assert f"from your Ledger, Account {index} ({SECOND_ADDRESS})," in prepared["description"]
+    assert f"from your Ledger, Ethereum 2 ({SECOND_ADDRESS})," in prepared["description"]
 
 
 def test_reconnecting_keeps_or_renames_the_nickname(three_accounts):
@@ -692,6 +694,7 @@ def test_reconnecting_keeps_or_renames_the_nickname(three_accounts):
     ("2", "not a number or an address"),
     ("0xb0ce", "not a number or an address"),
     ("x" * 33, "32 characters"),
+    ("ethereum 2", "another account"),
     ("to your Coinbase: account", "letters, digits, spaces"),
     ("Savings\u200b", "letters, digits, spaces"),
     ("Épargne", "letters, digits, spaces"),

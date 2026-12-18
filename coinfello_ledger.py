@@ -329,15 +329,22 @@ def forget(args: dict) -> dict:
     return {"ok": True, "removed": account["address"]}
 
 
+def ledger_live_name(index: int) -> str:
+    """Ledger Live's default name: ``Ethereum``, then ``Ethereum 2`` for index 1.
+    A name changed in Ledger Live stays in that app; the device cannot tell it."""
+    return "Ethereum" if index == 0 else f"Ethereum {index + 1}"
+
+
 def account_label(account: dict) -> str:
-    """``Savings (0xb0ce…)`` when named, else ``Account 1 (0xb0ce…)``, as the pane names it."""
-    name = account.get("nickname") or f"Account {account['account_index']}"
+    """``Savings (0xb0ce…)`` when named, else ``Ethereum 2 (0xb0ce…)``, as the pane names it."""
+    name = account.get("nickname") or ledger_live_name(int(account["account_index"]))
     return f"{name} ({account['address']})"
 
 
 def account_for(value: Any) -> dict:
-    """The connected account named by nickname, number (``1``) or address;
-    the only one when unnamed."""
+    """The connected account named by nickname, Ledger Live name or address;
+    the only one when unnamed. Not by bare number: "2" could mean index 2 or
+    "Ethereum 2", which is index 1."""
     accounts = saved_accounts()
     if not accounts:
         raise ValueError("No Ledger connected yet. Call coinfello_ledger_connect first.")
@@ -348,7 +355,8 @@ def account_for(value: Any) -> dict:
             return accounts[0]
         raise ValueError(f"Several Ledger accounts are connected: {listed}. Ask the human which one to send from.")
     for account in accounts:
-        if text in (str(account["account_index"]), account["address"], str(account.get("nickname") or "").lower()):
+        names = (ledger_live_name(int(account["account_index"])), str(account.get("nickname") or ""))
+        if text == account["address"] or text in (name.lower() for name in names):
             return account
     raise ValueError(
         f"That Ledger account is not connected. Connected: {listed}. To use another, "
@@ -374,6 +382,8 @@ def clean_nickname(value: Any, index: int) -> str:
         raise ValueError("Use only letters, digits, spaces and - _ . in a nickname.")
     if name.isdigit() or name.lower().startswith("0x"):
         raise ValueError("Pick a nickname that is not a number or an address, like \"Savings\".")
+    if re.fullmatch(r"ethereum( \d+)?", name.lower()) and name.lower() != ledger_live_name(index).lower():
+        raise ValueError(f"\"{name}\" is Ledger Live's name for another account. Pick another nickname.")
     for account in saved_accounts():
         if int(account["account_index"]) != index and str(account.get("nickname") or "").lower() == name.lower():
             raise ValueError(f"\"{name}\" already names {account_label(account)}. Pick another nickname.")
@@ -444,6 +454,7 @@ def connect(args: dict) -> dict:
         "ok": True,
         "address": address,
         "account_index": index,
+        "ledger_live_name": ledger_live_name(index),
         "nickname": account.get("nickname"),
         "path": path_text(index),
         "next": (
@@ -525,7 +536,7 @@ def accounts(args: dict) -> dict:
     for index, (address, (holdings, used, unreadable)) in enumerate(zip(addresses, _holdings_of(addresses))):
         entry: dict[str, Any] = {
             "account_index": index,
-            "ledger_live_name": "Ethereum" if index == 0 else f"Ethereum {index + 1}",
+            "ledger_live_name": ledger_live_name(index),
             "address": address,
             "holdings": holdings,
             "unused": not used and not unreadable,
@@ -549,7 +560,9 @@ def accounts(args: dict) -> dict:
 
 
 def status(_args: dict) -> dict:
-    result: dict[str, Any] = {"connected_accounts": saved_accounts()}
+    result: dict[str, Any] = {"connected_accounts": [
+        {**a, "ledger_live_name": ledger_live_name(int(a["account_index"]))} for a in saved_accounts()
+    ]}
 
     def probe() -> dict:
         try:
