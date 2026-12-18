@@ -667,7 +667,28 @@ def send(args: dict) -> dict:
 
     y_parity, r, s = _with_device(sign)
     chain = evm.CHAINS[summary["chain_id"]]
-    tx_hash = evm.Rpc(chain).send_raw(tx.signed(y_parity, r, s))
+    raw = tx.signed(y_parity, r, s)
+    # Hashed before broadcasting: a broadcast that errors (a timeout, a dropped
+    # connection) may still have reached the node, and the intent is spent.
+    tx_hash = evm.transaction_hash(raw)
+    try:
+        evm.Rpc(chain).send_raw(raw)
+    except evm.RpcError as exc:
+        return {
+            "ok": False,
+            "outcome_unknown": True,
+            "error": f"The broadcast may not have gone through: {exc}",
+            "transaction_hash": tx_hash,
+            "explorer_link": evm.explorer_tx_url(chain, tx_hash),
+            "summary": describe(summary),
+            "next": (
+                "OUTCOME UNKNOWN: the Ledger signed and the transaction may "
+                "already be on its way. Do NOT prepare or send it again. Give "
+                "the human the explorer link and ask them to check it first; "
+                "only if it shows no transaction after a few minutes is it "
+                "safe to send again."
+            ),
+        }
     return {
         "ok": True,
         "transaction_hash": tx_hash,

@@ -84,10 +84,14 @@ def chain_for(value: Any) -> Chain:
 
 
 def parse_address(value: Any) -> str:
-    """A 0x address, lower-cased. Refuses anything that is not 20 hex bytes."""
+    """A 0x address, lower-cased. Refuses anything that is not 20 hex bytes,
+    and a mixed-case address whose EIP-55 checksum does not match (a typo)."""
     text = str(value if value is not None else "").strip()
     if not _ADDRESS_RE.fullmatch(text):
         raise ValueError("Enter the recipient as a full 0x address (42 characters).")
+    digits = text[2:]
+    if digits != digits.lower() and digits != digits.upper() and text != to_checksum_address(text):
+        raise ValueError("This address's checksum does not match: check it for a typo, or paste it again.")
     return text.lower()
 
 
@@ -182,8 +186,8 @@ def erc20_transfer_data(to: str, amount: int) -> bytes:
 # -- keccak-256 ---------------------------------------------------------------
 #
 # Ethereum's keccak-256 (the original Keccak padding, not hashlib's SHA3-256),
-# for EIP-712 hashes of Ledger delegations. Pure Python: a few hashes per
-# setup, so speed does not matter, and no new dependency.
+# for a send's transaction hash and EIP-55 address checksums. Pure Python: a
+# few hashes per send, so speed does not matter, and no new dependency.
 
 _KECCAK_RC = (
     0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
@@ -221,8 +225,10 @@ def _keccak_f(a: list[int]) -> None:
         a[0] ^= rc
 
 
-def keccak256(data: bytes) -> bytes:
-    padded = bytearray(data) + b"\x01"
+def _keccak(data: bytes, domain: int) -> bytes:
+    """The sponge with a 256-bit output; ``domain`` is the padding's first byte
+    (0x01 for Keccak, 0x06 for SHA3-256, which the tests check against hashlib)."""
+    padded = bytearray(data) + bytes([domain])
     padded += bytes(-len(padded) % _KECCAK_RATE)
     padded[-1] |= 0x80
     lanes = [0] * 25
@@ -232,6 +238,22 @@ def keccak256(data: bytes) -> bytes:
             lanes[i] ^= int.from_bytes(block[8 * i:8 * i + 8], "little")
         _keccak_f(lanes)
     return b"".join(lane.to_bytes(8, "little") for lane in lanes[:4])
+
+
+def keccak256(data: bytes) -> bytes:
+    return _keccak(data, 0x01)
+
+
+def transaction_hash(raw: bytes) -> str:
+    """The hash a node gives a signed EIP-1559 transaction: keccak-256 of its bytes."""
+    return "0x" + keccak256(raw).hex()
+
+
+def to_checksum_address(address: str) -> str:
+    """EIP-55 mixed case for a 0x address."""
+    lower = address[2:].lower()
+    digest = keccak256(lower.encode("ascii")).hex()
+    return "0x" + "".join(c.upper() if int(d, 16) >= 8 else c for c, d in zip(lower, digest))
 
 
 class RpcError(RuntimeError):

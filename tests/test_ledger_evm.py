@@ -123,6 +123,48 @@ def test_parse_address():
             evm.parse_address(bad)
 
 
+def test_parse_address_checks_a_mixed_case_checksum():
+    # EIP-55's own examples.
+    for good in (
+        "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+        "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+        "0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
+        "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+    ):
+        assert evm.to_checksum_address(good.lower()) == good
+        assert evm.parse_address(good) == good.lower()
+    # All one case carries no checksum, so it is taken as typed.
+    assert evm.parse_address("0x5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED") == "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+    with pytest.raises(ValueError, match="checksum"):
+        evm.parse_address("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD")  # last letter's case flipped
+    with pytest.raises(ValueError, match="checksum"):
+        evm.parse_address("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAee")  # last digit mistyped
+
+
+@pytest.mark.parametrize("data, expected", [
+    (b"", "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"),
+    (b"abc", "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
+    (b"transfer(address,uint256)", "a9059cbb2ab09eb219583f4a59a5d0623ade346d962bcd4e46b11da047c9049b"),
+    (b"Transfer(address,address,uint256)", "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"),
+])
+def test_keccak256_known_answers(data, expected):
+    assert evm.keccak256(data).hex() == expected
+
+
+@pytest.mark.parametrize("length", [0, 1, 135, 136, 137, 271, 272, 500])
+def test_keccak_sponge_matches_hashlib_sha3(length):
+    # SHA3-256 is the same sponge with another padding byte, so hashlib checks
+    # the permutation and the block handling, across block boundaries too.
+    import hashlib
+    data = bytes(range(256)) * 2
+    assert evm._keccak(data[:length], 0x06) == hashlib.sha3_256(data[:length]).digest()
+
+
+def test_transaction_hash_is_keccak_of_the_raw_bytes():
+    raw = bytes.fromhex(NATIVE["raw"])
+    assert evm.transaction_hash(raw) == "0x" + evm.keccak256(raw).hex()
+
+
 def test_chain_for_by_id_or_name():
     assert evm.chain_for(8453).name == "Base"
     assert evm.chain_for("base sepolia").chain_id == 84532

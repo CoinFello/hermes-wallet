@@ -404,10 +404,33 @@ def test_send_broadcasts_exactly_what_the_device_signed(device):
     prepared = _prepare_native()
     result = ledger.send({"intent_id": prepared["intent_id"]})
     assert FakeRpc.sent == [bytes.fromhex(NATIVE["raw"])]
-    assert result["explorer_link"] == "https://sepolia.etherscan.io/tx/0x" + "cd" * 32
+    tx_hash = evm.transaction_hash(bytes.fromhex(NATIVE["raw"]))
+    assert result["ok"] is True and result["transaction_hash"] == tx_hash
+    assert result["explorer_link"] == "https://sepolia.etherscan.io/tx/" + tx_hash
     assert ledger.recall(prepared["intent_id"]) is None
     with pytest.raises(ValueError, match="prepare it again"):
         ledger.send({"intent_id": prepared["intent_id"]})
+
+
+def test_a_failed_broadcast_reports_an_unknown_outcome_with_the_hash(device, monkeypatch):
+    # The node may have taken the transaction before the error (a timeout):
+    # the result must not read as "not sent", or a second send pays twice.
+    _connected(device)
+    prepared = _prepare_native()
+
+    def timed_out(self, raw):
+        FakeRpc.sent.append(raw)
+        raise evm.RpcError("Sepolia RPC unreachable (eth_sendRawTransaction): timed out")
+
+    monkeypatch.setattr(FakeRpc, "send_raw", timed_out)
+    result = ledger.send({"intent_id": prepared["intent_id"]})
+    tx_hash = evm.transaction_hash(bytes.fromhex(NATIVE["raw"]))
+    assert result["ok"] is False and result["outcome_unknown"] is True
+    assert result["transaction_hash"] == tx_hash
+    assert result["explorer_link"] == "https://sepolia.etherscan.io/tx/" + tx_hash
+    assert "timed out" in result["error"]
+    assert "Do NOT prepare or send it again" in result["next"]
+    assert ledger.recall(prepared["intent_id"]) is None
 
 
 def test_erc20_send_gives_the_device_the_token_first(device):

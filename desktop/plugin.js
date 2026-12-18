@@ -4249,21 +4249,23 @@ function LedgerSend({ ctx, account, onClose }) {
 
   if (stage === 'result') {
     const ok = result && result.ok
+    const unknown = result && (result.unknown || result.outcome_unknown)
     return jsxs('section', {
       className: 'cf-card cf-stack',
       children: [
         header,
-        jsx('div', { className: cn('text-sm font-medium', ok ? up : result && result.unknown ? muted : down), children: ok ? 'Sent' : result && result.unknown ? 'Outcome unknown' : 'Not sent' }),
-        ok
+        jsx('div', { className: cn('text-sm font-medium', ok ? up : unknown ? muted : down), children: ok ? 'Sent' : unknown ? 'Outcome unknown' : 'Not sent' }),
+        ok || (unknown && result.transaction_hash)
           ? jsx(Row, { label: 'Transaction', value: shortAddr(result.transaction_hash || ''), mono: true })
-          : jsx('div', { className: 'text-xs', children: result && result.error }),
-        result && result.unknown
-          ? jsx('div', { className: cn('text-xs', muted), children: 'It may have gone through. Check the account before trying again.' })
+          : null,
+        ok ? null : jsx('div', { className: 'text-xs', children: result && result.error }),
+        unknown
+          ? jsx('div', { className: cn('text-xs', muted), children: result.explorer_link ? 'It may have gone through. Check the transaction before sending again.' : 'It may have gone through. Check the account before trying again.' })
           : null,
         jsxs('div', {
           className: 'flex gap-2',
           children: [
-            ok && result.explorer_link
+            (ok || unknown) && result.explorer_link
               ? jsx(Button, { size: 'sm', variant: 'outline', onClick: () => ctx.os.openExternal(result.explorer_link), children: 'View transaction' })
               : null,
             jsx(Button, { size: 'sm', onClick: onClose, children: 'Done' }),
