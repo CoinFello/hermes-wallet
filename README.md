@@ -66,7 +66,7 @@ agent shows appear right in the chat.
 
 ## What you get
 
-**20 agent tools** (toolset `coinfello`):
+**22 agent tools** (toolset `coinfello`):
 
 | Tool | What it does |
 |---|---|
@@ -83,6 +83,14 @@ agent shows appear right in the chat.
 | `coinfello_yields` / `_prices` | Market reads |
 | `coinfello_show_card` | Show a live CoinFello card: posted in the chat on Hermes desktop (in the pane when Hermes cannot post it); other surfaces, and desktop with the desktop half off, get its text |
 | `coinfello_set_daily_limit` / `_limit_status` | Lower the daily limit, or ask the human to approve a raise |
+| `coinfello_accounts` | List your CoinFello wallets and which one is active (read-only) |
+| `coinfello_connect_wallet` | Start connecting a phone wallet over WalletConnect (pairing only) |
+
+**One skill**, `coinfello:playbook`: the order to call these tools in and the
+mistakes that cost people money (gas on every chain, a bridge that only
+confirmed its source chain, a result that must not be retried). Hermes loads
+it when a task calls for it. A test fails if it names a tool the plugin does
+not register.
 
 **Desktop pane** (desktop half of the same package):
 
