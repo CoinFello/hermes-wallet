@@ -66,7 +66,7 @@ agent shows appear right in the chat.
 
 ## What you get
 
-**22 agent tools** (toolset `coinfello`):
+**27 agent tools** (toolset `coinfello`):
 
 | Tool | What it does |
 |---|---|
@@ -85,6 +85,9 @@ agent shows appear right in the chat.
 | `coinfello_set_daily_limit` / `_limit_status` | Lower the daily limit, or ask the human to approve a raise |
 | `coinfello_accounts` | List your CoinFello wallets and which one is active (read-only) |
 | `coinfello_connect_wallet` | Start connecting a phone wallet over WalletConnect (pairing only) |
+| `coinfello_ledger_accounts` | List your Ledger's first accounts with what each holds, so you can tell them apart and pick one |
+| `coinfello_ledger_connect` / `_ledger_status` | Connect a Ledger account, optionally with a nickname (you confirm the address on the device); list connected accounts and check the Ledger is plugged in with the Ethereum app open |
+| `coinfello_ledger_prepare_send` / `_ledger_send` | Send ETH or USDC from your Ledger's own address: approved in Hermes, then confirmed on the device |
 
 **One skill**, `coinfello:playbook`: the order to call these tools in and the
 mistakes that cost people money (gas on every chain, a bridge that only
@@ -460,6 +463,46 @@ the plugin's private state (written 0600), and sessions survive a gateway
 restart. The WalletConnect project id defaults to CoinFello's public one;
 override it with the plugin setting `walletconnect_project_id`.
 
+## Sending from a Ledger
+
+A Ledger plugged in over USB can send from its own address, in Manual Mode
+only. It is separate from your CoinFello account: the Ledger's address stays in
+this plugin, balances are read from each chain's RPC, and CoinFello never sees
+it. The daily limit does not apply; instead, nothing is sent unless you approve
+it in Hermes **and** confirm it on the device.
+
+1. Plug the Ledger in, unlock it and open the **Ethereum** app. Close Ledger
+   Live, which holds the device while it is open.
+2. In the pane: account menu > **Add wallet** > **Ledger (USB)** > **Find
+   accounts**. It lists the Ledger's first accounts with what each holds,
+   without asking anything on the device. Pick one; the Ledger shows its
+   address to confirm. Or ask the agent ("show my Ledger accounts", "connect my
+   Ledger account 0x..., call it Savings").
+3. Pick the Ledger account in the account menu. The wallet card shows its
+   balances, **Send** and **Receive**. Send offers only what the account holds;
+   you see the recipient, amount and maximum network fee, confirm, then the
+   Ledger shows the same send and you confirm it there. The agent does the
+   same with `coinfello_ledger_prepare_send` and `coinfello_ledger_send`,
+   behind Hermes' approval prompt.
+
+Choosing a Ledger account in the menu is remembered in the pane only; it is
+never sent to CoinFello as your active wallet. **Settings > Wallets** lists the
+connected Ledger accounts; **Remove from Hermes** forgets one (nothing changes
+on the device or on-chain).
+
+Chains: Base, Base Sepolia and Sepolia. Tokens: ETH on each, and USDC on Base.
+The Ledger can only show a token's name and amount for tokens Ledger has
+signed (`ledger_tokens.json`), so any other token is refused rather than
+blind-signed. Ledger signs no testnet tokens, so test ERC-20 sends on Base.
+
+Each chain uses a public RPC by default. To use your own, set
+`COINFELLO_RPC_URL_<chainId>` (for example `COINFELLO_RPC_URL_8453`) in
+Hermes's env file.
+
+All USB calls run on one dedicated thread: on macOS, hidapi is tied to one
+thread's run loop, and calls from the gateway's changing request threads can
+crash it.
+
 ## Security notes
 
 - The plugin stores no credential and reads none: no `.env`, no `auth.json`.
@@ -555,7 +598,7 @@ no network or real credentials involved.
 
 ```
 ├── plugin.yaml            agent-plugin manifest (provides_tools)
-├── pyproject.toml         Python deps (segno + the WalletConnect client's), installed by Hermes plugin admission
+├── pyproject.toml         Python deps (segno, hidapi + the WalletConnect client's), installed by Hermes plugin admission
 ├── __init__.py            register(ctx): registers the agent tools and the approval hook
 ├── coinfello_mcp.py       stdlib MCP streamable-HTTP client
 ├── coinfello_state.py     endpoint + non-secret pane state (no credentials)
@@ -567,6 +610,9 @@ no network or real credentials involved.
 ├── coinfello_earn.py      the Earn view: preselects, frame query, the agent's open request
 ├── coinfello_accounts.py  accounts, active account, modes, phone connect + phone execution
 ├── coinfello_wc/          WalletConnect manager (+ _vendor/walletconnect, Apache-2.0)
+├── coinfello_ledger.py    Ledger over USB: APDUs, connect, prepare and send
+├── coinfello_evm.py       chains, amounts, EIP-1559 encoding, keccak-256, JSON-RPC for Ledger sends
+├── ledger_tokens.json     ERC-20 tokens a Ledger send may move, with Ledger's signed descriptors
 ├── dashboard/             web/desktop backend: FastAPI router at /api/plugins/coinfello/
 ├── desktop/plugin.js      desktop pane + statusbar chip + card frames
 └── tests/                 mock-MCP test suite

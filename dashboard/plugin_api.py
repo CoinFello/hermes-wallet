@@ -30,6 +30,7 @@ import coinfello_accounts as accounts  # noqa: E402
 import coinfello_cards as cards  # noqa: E402
 import coinfello_core as core  # noqa: E402
 import coinfello_earn as earn  # noqa: E402
+import coinfello_ledger as ledger  # noqa: E402
 
 router = APIRouter()
 
@@ -235,6 +236,108 @@ def walletconnect_status(job_id: str):
 @router.post("/walletconnect/connect/{job_id}/cancel")
 def walletconnect_cancel(job_id: str):
     return _safe(lambda: accounts.cancel_connect(job_id))
+
+
+# -- Ledger: the human's own hardware wallet over USB, in Manual Mode ----------
+#
+# Separate from CoinFello's accounts: the address stays in this plugin and
+# balances come from each chain's RPC, so CoinFello never learns it. The
+# pane's Confirm is the human's approval (as Send's is); the Ledger then asks
+# again on its screen.
+
+class LedgerAccountsBody(BaseModel):
+    count: Optional[int] = None
+
+
+class LedgerConnectBody(BaseModel):
+    address: Optional[str] = None
+    account_index: Optional[int] = None
+    nickname: Optional[str] = None
+
+
+class LedgerAccountBody(BaseModel):
+    ledger_account: str
+
+
+class LedgerSendBody(BaseModel):
+    ledger_account: str
+    chain: str
+    token: str = "ETH"
+    amount: str
+    to: str
+
+
+def _ledger(action: Callable[[], Any]) -> Any:
+    """``_safe`` for Ledger calls: a device problem reads as its own sentence."""
+    def run() -> Any:
+        try:
+            return action()
+        except ledger.LedgerError as exc:
+            return {"ok": False, "error": str(exc), "device": True}
+    return _safe(run)
+
+
+@router.get("/ledger")
+def ledger_overview(device: bool = False):
+    """The connected Ledger accounts; the USB device is opened only with
+    ``?device=true``, so the pane's polling never collides with a signing step."""
+    def overview() -> dict:
+        result: dict[str, Any] = {"ok": True, "accounts": ledger.saved_accounts()}
+        if device:
+            probe = ledger.status({})
+            result["device"] = {key: probe.get(key) for key in ("device", "app", "ready", "detail")}
+        return result
+
+    return _ledger(overview)
+
+
+@router.post("/ledger/accounts")
+def ledger_accounts(body: LedgerAccountsBody):
+    return _ledger(lambda: {"ok": True, **ledger.accounts(body.model_dump(exclude_none=True))})
+
+
+@router.post("/ledger/connect")
+def ledger_connect(body: LedgerConnectBody):
+    return _ledger(lambda: ledger.connect(body.model_dump(exclude_none=True)))
+
+
+@router.post("/ledger/forget")
+def ledger_forget(body: LedgerAccountBody):
+    return _ledger(lambda: ledger.forget({"ledger_account": body.ledger_account}))
+
+
+@router.get("/ledger/wallet")
+def ledger_wallet(ledger_account: str):
+    """A Ledger account's address and balances, read from each chain's RPC."""
+    def wallet() -> dict:
+        saved = ledger.account_for(ledger_account)
+        holdings, _used, unreadable = ledger._holdings(saved["address"])
+        return {
+            "ok": True,
+            "address": saved["address"],
+            "label": ledger.account_label(saved),
+            "holdings": holdings,
+            "unreadable": unreadable,
+            "qr_svg": core.qr_svg_data_uri(saved["address"]),
+        }
+
+    return _ledger(wallet)
+
+
+@router.post("/ledger/send/prepare")
+def ledger_send_prepare(body: LedgerSendBody):
+    return _ledger(lambda: ledger.prepare_send({
+        "chain": body.chain,
+        "to": body.to,
+        "amount": body.amount,
+        "token": body.token,
+        "from_account": body.ledger_account,
+    }))
+
+
+@router.post("/ledger/send")
+def ledger_send(body: IntentBody):
+    return _ledger(lambda: ledger.send({"intent_id": body.intent_id}))
 
 
 class EmbedTokenBody(BaseModel):

@@ -8,8 +8,8 @@ agent, which stages on-chain actions for the human to approve.
 
 Wiring goes only through the public plugin API (``ctx.register_tool``,
 ``ctx.register_skill`` and ``ctx.register_hook``). The ``pre_tool_call`` hook sends every tool call that
-can move funds (``coinfello_execute``, ``coinfello_chat``) through Hermes'
-human-approval gate, so a model cannot trade without a person approving it.
+can move funds (``coinfello_execute``, ``coinfello_chat``,
+``coinfello_ledger_send``) through Hermes' human-approval gate, so a model cannot trade without a person approving it.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ def _require_human_approval(
                 directive = {**directive, "message": f"{directive['message']}\n\n{warning}"}
         return directive
     except Exception:  # fail closed: never let a hook bug wave a trade through
-        if tool_name in ("coinfello_execute", "coinfello_chat"):
+        if tool_name in ("coinfello_execute", "coinfello_chat", "coinfello_ledger_send"):
             return {
                 "action": "block",
                 "message": f"{tool_name} blocked: the CoinFello approval check failed.",

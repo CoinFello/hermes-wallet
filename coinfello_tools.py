@@ -15,12 +15,14 @@ try:  # package import inside Hermes; plain import in tests
     from . import coinfello_accounts as accounts
     from . import coinfello_cards as cards
     from . import coinfello_core as core
+    from . import coinfello_ledger as ledger
     from . import coinfello_models as models
     from . import coinfello_trades as trades
 except ImportError:  # pragma: no cover
     import coinfello_accounts as accounts  # type: ignore[no-redef]
     import coinfello_cards as cards  # type: ignore[no-redef]
     import coinfello_core as core  # type: ignore[no-redef]
+    import coinfello_ledger as ledger  # type: ignore[no-redef]
     import coinfello_models as models  # type: ignore[no-redef]
     import coinfello_trades as trades  # type: ignore[no-redef]
 
@@ -695,7 +697,107 @@ _SHOW_CARD = (
     _wrap_with_session(_show_card),
 )
 
-TOOLS = tuple((name, schema, _wrap(handler)) for name, schema, handler in _COINFELLO_TOOLS) + (_SHOW_CARD,)
+# The human's own Ledger over USB: sends in Manual Mode, signed on the device.
+# Separate from CoinFello's accounts: CoinFello never learns a Ledger address.
+_LEDGER_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
+    (
+        "coinfello_ledger_connect",
+        _schema(
+            "coinfello_ledger_connect",
+            "Connect one account of the human's Ledger hardware wallet (USB, "
+            "unlocked, Ethereum app open). The Ledger shows its address and the "
+            "human confirms it there. Each connected account is kept, so the "
+            "human can send from any of them. Saved in this plugin only; it is the "
+            "human's own Ledger account, NOT the CoinFello Wallet or a linked phone "
+            "wallet, and CoinFello never sees it. Close Ledger Live first: it holds "
+            "the device. When the human names an address, pass `address`: the "
+            "plugin finds that account on the Ledger itself. When they are unsure "
+            "which account, call coinfello_ledger_accounts first and let them pick. "
+            "Never guess an account_index.",
+            {
+                "address": {**_STRING, "description": (
+                    "The Ledger account's 0x address, as the human gave it. Preferred: "
+                    "the plugin finds which account it is"
+                )},
+                "account_index": {**_INT, "description": (
+                    "Only without an address: Ledger Live's account counted from 0 "
+                    "(0 = first Ethereum account, 1 = second, path m/44'/60'/<n>'/0/0); default 0"
+                )},
+                "nickname": {**_STRING, "description": (
+                    "Optional name the human chose for this account, e.g. \"Savings\" "
+                    "(not a number or address; up to 32 letters, digits, spaces and - _ .). "
+                    "Connecting again with a new one renames it"
+                )},
+            },
+        ),
+        ledger.connect,
+    ),
+    (
+        "coinfello_ledger_accounts",
+        _schema(
+            "coinfello_ledger_accounts",
+            "List the first accounts on the human's Ledger with what each holds "
+            "(ETH and USDC on Base, Base Sepolia, Sepolia), which are unused, "
+            "and which are connected (with nicknames), so the human can tell "
+            "them apart and pick one. Reads addresses without asking on the "
+            "device and saves nothing; connect the one they pick with "
+            "coinfello_ledger_connect and its address.",
+            {"count": {**_INT, "description": "How many accounts to list, 1 to 20; default 5"}},
+        ),
+        ledger.accounts,
+    ),
+    (
+        "coinfello_ledger_status",
+        _schema(
+            "coinfello_ledger_status",
+            "The connected Ledger accounts, whether a Ledger is plugged in, and "
+            "which app it has open (sends need the Ethereum app). Reads nothing on-chain.",
+            {},
+        ),
+        ledger.status,
+    ),
+    (
+        "coinfello_ledger_prepare_send",
+        _schema(
+            "coinfello_ledger_prepare_send",
+            "Step 1 of a send FROM the human's Ledger: checks the recipient, "
+            "amount, balance and network fee and holds the send for two minutes. "
+            "Sends nothing. Chains: Base (8453), Base Sepolia (84532), Sepolia "
+            "(11155111). Tokens: the chain's ETH, or an allowlisted token the "
+            "Ledger can show by name (USDC on Base); others are refused. Show "
+            "the human `description`, then coinfello_ledger_send.",
+            {
+                "chain": {**_STRING, "description": "Chain id or name, e.g. \"8453\" or \"Base Sepolia\""},
+                "to": {**_STRING, "description": "Recipient 0x address"},
+                "amount": {**_STRING, "description": "Amount in token units, e.g. \"0.001\""},
+                "token": {**_STRING, "description": "\"ETH\" (default) or an allowlisted symbol like \"USDC\""},
+                "from_account": {**_STRING, "description": (
+                    "Which connected Ledger account sends: its nickname (\"Savings\"), "
+                    "address, or ledger_live_name (\"Ethereum 2\"). Required when several are connected; "
+                    "see coinfello_ledger_status"
+                )},
+            },
+            ("chain", "to", "amount"),
+        ),
+        ledger.prepare_send,
+    ),
+    (
+        "coinfello_ledger_send",
+        _schema(
+            "coinfello_ledger_send",
+            "Step 2: signs a prepared Ledger send and broadcasts it ON-CHAIN. "
+            "Hermes first shows the human the plugin's summary; then the Ledger "
+            "shows the send and the human confirms it on the device. A denial "
+            "in either place means stop, not retry. Each intent runs once and "
+            "expires two minutes after prepare.",
+            {"intent_id": {**_STRING, "description": "intent_id from coinfello_ledger_prepare_send"}},
+            ("intent_id",),
+        ),
+        ledger.send,
+    ),
+)
+
+TOOLS = tuple((name, schema, _wrap(handler)) for name, schema, handler in _COINFELLO_TOOLS + _LEDGER_TOOLS) + (_SHOW_CARD,)
 
 
 def available() -> bool:
