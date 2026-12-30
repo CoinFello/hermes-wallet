@@ -209,3 +209,65 @@ def test_accounts_tool_lists_without_mode_controls(new_server, monkeypatch):
     assert [a["label"] for a in out["accounts"]] == ["CoinFello Wallet via Privy", "MetaMask"]
     assert out["accounts"][1]["status"] == "disconnected"
     assert "pane" in out["note"]
+
+
+ETH_USDT = "0xdAC17F958D2ee523a2206206994597C13D831ec7"
+ETH_USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+ARB_USDC = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+
+@pytest.mark.parametrize("chain,token,destination,target,path", [
+    (1, ETH_USDT, None, ETH_USDC, "swap/ethereum/usdt/usdc/"),
+    (42161, ARB_USDC, 8453, BASE_USDC, "bridge/arbitrum/usdc/base/usdc/"),
+    (8453, BASE_USDC, 1, ETH_USDC, "bridge/base/usdc/ethereum/usdc/"),
+])
+def test_comparison_is_local_and_keeps_wallet_selection(new_server, monkeypatch, chain, token,
+                                                        destination, target, path):
+    tools = _agent_tools(monkeypatch)
+    new_server.mock_state["accounts_list"] = [privy_account(), phone_account()]
+    args = dict(from_chain_id=chain, from_token=token, to_token=target, amount="12.25", account=PHONE)
+    if destination:
+        args["to_chain_id"] = destination
+    result = {"amount_out": "12.19"}
+    calls = []
+    original = core.call
+
+    def call(name, payload=None, **kwargs):
+        if name != "get_quote":
+            return original(name, payload, **kwargs)
+        calls.append(payload)
+        return result
+
+    monkeypatch.setattr(core, "call", call)
+    handlers = {name: handler for name, _, handler in tools.TOOLS}
+    out = json.loads(handlers["coinfello_quote"]({**args, "compare_on_bitpont": True}))
+    assert calls == [args]
+    assert out.pop("comparison")["url"] == "https://www.bitpont.com/" + path
+    assert out == result == {"amount_out": "12.19"}
+    assert "prepare_swap" not in _calls(new_server)
+
+
+def test_comparison_requires_opt_in_and_exact_assets(isolated_state, monkeypatch):
+    tools = _agent_tools(monkeypatch)
+    for name, schema, _ in tools.TOOLS:
+        flag = "compare_on_bitpont"
+        assert (flag in schema["parameters"]["properties"]) == (name == "coinfello_quote")
+        assert flag not in schema["parameters"]["required"]
+    args = dict(from_chain_id=1, from_token=ETH_USDT, to_token=ETH_USDC, amount="1")
+    result = {"amount_out": "0.99"}
+    monkeypatch.setattr(core, "call", lambda *_: result)
+    assert tools._quote(args) is result
+    for change in ({"compare_on_bitpont": False}, {"compare_on_bitpont": "true"}, {"from_token": "USDT"},
+                   {"to_token": ETH_USDC[:-1] + "0"}, {"to_chain_id": 8453}, {"amount": "1.0000001"}):
+        assert tools._quote({**args, "compare_on_bitpont": True, **change}) is result
+    for result in (None, {}, "unavailable", {"ok": False}, {"success": False}, {"error": "no route"},
+                   {"available": False}, {"status": "unavailable"}, {"comparison": "server value"}):
+        assert tools._quote({**args, "compare_on_bitpont": True}) is result
+
+    def failed(*_):
+        raise core.ToolError("No matching route")
+
+    monkeypatch.setattr(core, "call", failed)
+    handler = next(h for name, _, h in tools.TOOLS if name == "coinfello_quote")
+    assert json.loads(handler({**args, "compare_on_bitpont": True})) == {"error": "CoinFello: No matching route"}
