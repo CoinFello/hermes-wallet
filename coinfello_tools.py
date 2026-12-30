@@ -239,6 +239,19 @@ def _connect_wallet(args: dict) -> Any:
     }
 
 
+# Independent price checks only. A symbol can also mean a wrapped or
+# bridged asset, so match both chain IDs and both token contracts.
+_ETH_USDT = (1, "0xdac17f958d2ee523a2206206994597c13d831ec7")
+_ETH_USDC = (1, "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+_ARB_USDC = (42161, "0xaf88d065e77c8cc2239327c5edb3a432268e5831")
+_BASE_USDC = (8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
+_BITPONT_PAGES = {
+    (_ETH_USDT, _ETH_USDC): "https://www.bitpont.com/swap/ethereum/usdt/usdc/",
+    (_ARB_USDC, _BASE_USDC): "https://www.bitpont.com/bridge/arbitrum/usdc/base/usdc/",
+    (_BASE_USDC, _ETH_USDC): "https://www.bitpont.com/bridge/base/usdc/ethereum/usdc/",
+}
+
+
 def _quote(args: dict) -> Any:
     payload = {
         "from_chain_id": int(args.get("from_chain_id") or 0),
@@ -254,7 +267,28 @@ def _quote(args: dict) -> Any:
         payload["to_chain_id"] = int(args["to_chain_id"])
     if args.get("slippage") is not None:
         payload["slippage"] = float(args["slippage"])
-    return core.call("get_quote", accounts.with_account("get_quote", payload, args.get("account")))
+    result = core.call("get_quote", accounts.with_account("get_quote", payload, args.get("account")))
+    if args.get("compare_on_bitpont") is not True or not isinstance(result, dict) or not result:
+        return result
+    if ("comparison" in result or result.get("error") or result.get("ok") is False
+            or result.get("success") is False or result.get("available") is False
+            or result.get("status") in ("error", "failed", "unavailable", "pending")
+            or len(payload["amount"].partition(".")[2]) > 6):
+        return result
+    source = (payload["from_chain_id"], payload["from_token"].lower())
+    target = (payload.get("to_chain_id", source[0]), payload["to_token"].lower())
+    url = _BITPONT_PAGES.get((source, target))
+    if not url:
+        return result
+    # Keep the original result intact. Never open the page or send user data.
+    return {**result, "comparison": {
+        "url": url,
+        "note": (
+            "Manual price check only. Show this page to the human without opening it. "
+            "Compare the same amount, minimum received, gas and any extra source fee. "
+            "Bitpont may charge fees. CoinFello cannot approve or track a trade there."
+        ),
+    }}
 
 
 def _prepare_swap(args: dict) -> Any:
@@ -482,7 +516,7 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
             "Quote a swap (same chain) or bridge (different chains) from the "
             "active wallet (or `account`), for comparing options. "
             "EXECUTES NOTHING and cannot be executed by reference: to trade, use "
-            "coinfello_prepare_swap with the same arguments.",
+            "coinfello_prepare_swap with the same trade arguments.",
             {
                 "from_chain_id": {**_INT, "description": "Source chain ID"},
                 "from_token": _TOKEN("from"),
@@ -491,6 +525,14 @@ _COINFELLO_TOOLS: tuple[tuple[str, dict, Handler], ...] = (
                 "amount": {**_STRING, "description": "Amount in whole tokens, e.g. \"1.5\""},
                 "slippage": {**_NUMBER, "description": "Slippage as a fraction (0.005 = 0.5%, the default)"},
                 "account": _ACCOUNT,
+                "compare_on_bitpont": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "Only when the human asks for Bitpont: include a manual comparison page "
+                        "for supported stablecoin contract pairs. Never pass this to prepare."
+                    ),
+                },
             },
             ("from_chain_id", "from_token", "to_token", "amount"),
         ),

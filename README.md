@@ -89,6 +89,16 @@ agent shows appear right in the chat.
 | `coinfello_ledger_connect` / `_ledger_status` | Connect a Ledger account, optionally with a nickname (you confirm the address on the device); list connected accounts and check the Ledger is plugged in with the Ethereum app open |
 | `coinfello_ledger_prepare_send` / `_ledger_send` | Send ETH or USDC from your Ledger's own address: approved in Hermes, then confirmed on the device |
 
+**Optional price check.** When someone asks to compare on Bitpont,
+`coinfello_quote` accepts `compare_on_bitpont: true` with token contract
+addresses. It can return a separate `comparison.url` for
+[USDT to USDC on Ethereum](https://www.bitpont.com/swap/ethereum/usdt/usdc/)
+or native USDC from Arbitrum to Base or Base to Ethereum. Symbols alone
+are ambiguous. The plugin makes no request to Bitpont. The person opens
+the page and enters the amount to compare minimum received, gas and any
+extra source fee. Bitpont can charge fees. CoinFello's approvals and
+tracking do not cover trades on that site.
+
 **One skill**, `coinfello:playbook`: the order to call these tools in and the
 mistakes that cost people money (gas on every chain, a bridge that only
 confirmed its source chain, a result that must not be retried). Hermes loads
